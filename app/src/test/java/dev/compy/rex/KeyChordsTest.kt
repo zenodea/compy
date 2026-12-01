@@ -3,6 +3,7 @@ package dev.compy.rex
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -151,5 +152,14 @@ class KeyChordsTest {
         assertEquals(ClientCommand.EnterMode("resize"), ClientActions.parse("client.mode.enter", keymap.keys[4].args?.let { it as kotlinx.serialization.json.JsonObject }))
         assertEquals(ClientCommand.ExitMode, ClientActions.parse("client.mode.exit", null))
         assertNull(ClientActions.parse("client.mode.enter", null))
+    }
+
+    @Test
+    fun compysOwnKeysAreAllKeysItCanName() {
+        // The workspace builds its table of these when it opens, and a name that didn't read would stop it opening.
+        listOf("ctrl+shift+c", "ctrl+shift+v", "ctrl+shift+f", "ctrl+=", "ctrl+shift+=", "ctrl+-", "ctrl+0", "ctrl+shift+space").forEach {
+            assertNotNull(it, KeyStroke.named(it))
+        }
+        assertEquals(8, listOf("ctrl+shift+c", "ctrl+shift+v", "ctrl+shift+f", "ctrl+=", "ctrl+shift+=", "ctrl+-", "ctrl+0", "ctrl+shift+space").map { KeyStroke.named(it) }.toSet().size)
     }
 }

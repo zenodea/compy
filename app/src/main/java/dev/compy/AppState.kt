@@ -142,6 +142,18 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
     private var pauseJob: Job? = null
     private var leftAt = 0L
 
+    // These are above the block that follows, which starts reading the saved servers on another
+    // thread at once. Declared below it, they were not there yet when that thread asked for them.
+
+    /** Compy's own SSH key, which SSH hosts are given the public half of. */
+    val sshKeys = SshKeys(context)
+
+    /** The SSH connection each SSH host's server is reached through, by server. */
+    private val tunnels = ConcurrentHashMap<String, SshTunnel>()
+
+    /** Host keys trusted a moment ago, which saving hasn't caught up with yet. */
+    private val trustedNow = ConcurrentHashMap<String, SshHostKey>()
+
     init {
         scope.launch { servers.collect(::syncConnections) }
         // React when alerts are switched on or off, or the first server is added.
@@ -197,15 +209,6 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
             },
         )
     }
-
-    /** Compy's own SSH key, which SSH hosts are given the public half of. */
-    val sshKeys = SshKeys(context)
-
-    /** The SSH connection each SSH host's server is reached through, by server. */
-    private val tunnels = ConcurrentHashMap<String, SshTunnel>()
-
-    /** Host keys trusted a moment ago, which saving hasn't caught up with yet. */
-    private val trustedNow = ConcurrentHashMap<String, SshHostKey>()
 
     /** The SSH connection behind a server, or null for one reached directly. */
     fun sshTunnel(serverId: String): SshTunnel? = tunnels[serverId]
