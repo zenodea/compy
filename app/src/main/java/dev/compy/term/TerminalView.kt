@@ -296,7 +296,18 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     }
 
     fun bind(newSession: TerminalSource?) {
+        if (copy != null) {
+            // In copy mode the pane shows its copy, and is still this session's pane.
+            if (copyLive === newSession) return
+            // Given another terminal altogether: the copy was of the old one.
+            dropCopy()
+        }
         if (session === newSession) return
+        show(newSession)
+    }
+
+    /** Draws from [newSession] from now on. */
+    private fun show(newSession: TerminalSource?) {
         session?.removeListener(this)
         session = newSession
         boundTerminal = null
@@ -480,6 +491,18 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         val defaultBg = meta[GhosttyTerminal.META_BG]
         val defaultFg = meta[GhosttyTerminal.META_FG]
         val now = SystemClock.uptimeMillis()
+        copy?.let { c ->
+            // Scrolled by hand: the cursor comes along, as it does in an editor.
+            val shownTop = meta[GhosttyTerminal.META_SCROLL_OFFSET]
+            if (c.terminal === terminal && shownTop != c.offset) {
+                c.offset = shownTop
+                if (shownTop != c.mode.top) {
+                    c.mode.scrolledTo(shownTop)
+                    c.show()
+                    invalidate()
+                }
+            }
+        }
         if (changed) {
             // Links are found a moment after the text settles, not for every frame of output.
             // Ones found before the view scrolled would be underlined in the wrong place.
@@ -562,6 +585,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         canvas.restore()
         if (softening) canvas.restore()
         drawScrollbar(canvas)
+        (copy?.mode?.status() ?: keyHint)?.let { drawCopyChip(canvas, it, defaultFg, defaultBg) }
         if (blinks && interactive) {
             // One pending redraw, at the next change of phase. Every frame used to add its own,
             // each of which drew a frame that added another, so a burst of output left the view
@@ -963,6 +987,177 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     }
 
     /** Starts or changes a search, jumping to the newest match. Returns how many there are. */
+    // Copy mode: selecting with the keyboard, over a copy of the terminal that holds still.
+
+    private var copy: CopySession? = null
+
+    /** The session this pane shows when it isn't in copy mode. */
+    private var copyLive: TerminalSource? = null
+    private val chipPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    val inCopyMode: Boolean get() = copy != null
+
+    /** What the keyboard's shortcuts are waiting for, shown in the pane's corner: a key mode, or the start of a sequence. */
+    var keyHint: String? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    /** The terminal's size in cells: columns, then rows. */
+    val grid: Pair<Int, Int> get() = lastCols to lastRows
+
+    /** Copies what is selected by touch, if anything is. */
+    fun copySelection(): Boolean {
+        if (!selecting) return false
+        val text = selectedText()?.takeIf { it.isNotEmpty() } ?: return false
+        host?.copyText(text)
+        clearSelection()
+        return true
+    }
+
+    /**
+     * Starts copy mode: the pane shows a copy of its terminal as it is now, scrollback and all,
+     * and keys move a cursor over it and select, in Vim's keys, until `y` or Enter copies or
+     * Escape leaves. False when the terminal couldn't be copied, which a moment later it can.
+     */
+    fun enterCopyMode(): Boolean {
+        if (copy != null) return true
+        val live = session ?: return false
+        val terminal = live.terminal ?: return false
+        clearSelection()
+        scroller.forceFinished(true)
+        val started = CopySession.start(terminal) ?: return false
+        copy = started
+        copyLive = live
+        show(started.source)
+        return true
+    }
+
+    /** Leaves copy mode and shows the live terminal again, with [yank] copying what was selected first. */
+    fun exitCopyMode(yank: Boolean) {
+        val c = copy ?: return
+        if (yank) c.selectedText()?.let { host?.copyText(it) }
+        val live = copyLive
+        dropCopy()
+        show(live)
+    }
+
+    private fun dropCopy() {
+        copy?.close()
+        copy = null
+        copyLive = null
+    }
+
+    /** Gives a key to copy mode. False when the pane isn't in copy mode, and the key is the program's. */
+    fun copyKey(key: RexKey): Boolean {
+        val c = copy ?: return false
+        CopyKey.of(key)?.let { copyDid(c.mode.key(it)) }
+        return true
+    }
+
+    /** Gives typed text to copy mode, a character at a time. False when the pane isn't in copy mode. */
+    fun copyText(text: String): Boolean {
+        if (copy == null) return false
+        var at = 0
+        while (at < text.length) {
+            val c = copy ?: break
+            val cp = text.codePointAt(at)
+            at += Character.charCount(cp)
+            copyDid(c.mode.key(if (cp == '\r'.code || cp == '\n'.code) CopyKey.Enter else CopyKey.Typed(cp)))
+        }
+        return true
+    }
+
+    /**
+     * Carries out one of Rex's `pane.copy_mode.` actions, named by what follows that prefix.
+     * False for one that needs copy mode when the pane isn't in it, or that isn't known.
+     */
+    fun copyAction(action: String, text: (String) -> String?, flag: (String) -> Boolean, number: (String) -> Int?): Boolean {
+        if (action == "enter") return enterCopyMode()
+        val mode = copy?.mode ?: return false
+        when (action) {
+            "exit" -> return true.also { exitCopyMode(yank = false) }
+            "yank" -> return true.also { exitCopyMode(yank = true) }
+            "copy_to_line_end" -> {
+                mode.selectToLineEnd()
+                copy?.show()
+                return true.also { exitCopyMode(yank = true) }
+            }
+            "move" -> mode.move(CopyMotion.of(text("motion")) ?: return false)
+            "select" -> mode.select(
+                when (text("kind")) {
+                    null, "character" -> CopyKind.Character
+                    "line" -> CopyKind.Line
+                    "rectangle" -> CopyKind.Rectangle
+                    else -> return false
+                },
+            )
+            "swap_ends" -> mode.swap()
+            "search" -> mode.startSearch(flag("backward"))
+            "search_again" -> mode.searchAgain(flag("reverse"))
+            "find" -> mode.startFind(flag("backward"), flag("till"))
+            "find_again" -> mode.findAgain(flag("reverse"))
+            "count" -> mode.countDigit(number("digit") ?: return false)
+            else -> return false
+        }
+        copyChanged()
+        return true
+    }
+
+    private fun copyDid(result: CopyResult) {
+        when (result) {
+            CopyResult.Stay -> copyChanged()
+            CopyResult.Exit -> exitCopyMode(yank = false)
+            CopyResult.Yank -> {
+                // The selection as the last key left it, which D makes on its way out.
+                copy?.show()
+                exitCopyMode(yank = true)
+            }
+        }
+    }
+
+    private fun copyChanged() {
+        copy?.show()
+        invalidate()
+    }
+
+    /** Copy mode's cursor: the cell it is on, filled and outlined, wherever the terminal's own was. */
+    private fun drawCopyCursor(canvas: Canvas, c: CopySession, cols: Int, rows: Int, defaultFg: Int) {
+        val x = c.mode.cursor.x
+        val y = c.mode.cursor.y - c.offset
+        if (x !in 0 until cols || y !in 0 until rows) return
+        val wide = x + 1 < cols && cells[(y * cols + x) * 4 + 3] and FLAG_WIDE != 0
+        val left = x * cellW
+        val top = y * cellH
+        val right = left + cellW * (if (wide) 2 else 1)
+        fillPaint.color = (defaultFg and 0xFFFFFF) or (0x66 shl 24)
+        canvas.drawRect(left, top, right, top + cellH, fillPaint)
+        linePaint.color = defaultFg
+        linePaint.strokeWidth = max(1f, Math.round(density * 1.5f).toFloat())
+        val inset = linePaint.strokeWidth / 2
+        canvas.drawRect(left + inset, top + inset, right - inset, top + cellH - inset, linePaint)
+    }
+
+    /** Says the pane is in copy mode, and what the mode is waiting for, in its top corner. */
+    private fun drawCopyChip(canvas: Canvas, text: String, defaultFg: Int, defaultBg: Int) {
+        chipPaint.textSize = 12f * scaledDensity
+        chipPaint.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        val padX = 10 * density
+        val h = 24 * density
+        val w = min(chipPaint.measureText(text) + padX * 2, width - 16 * density)
+        val right = width - 8 * density
+        val top = padTop
+        rect.set(right - w, top, right, top + h)
+        chipPaint.color = defaultFg
+        canvas.drawRoundRect(rect, h / 2, h / 2, chipPaint)
+        chipPaint.color = defaultBg
+        val shown = android.text.TextUtils.ellipsize(text, android.text.TextPaint(chipPaint), w - padX * 2, android.text.TextUtils.TruncateAt.START).toString()
+        canvas.drawText(shown, rect.left + padX, top + h / 2 - (chipPaint.ascent() + chipPaint.descent()) / 2, chipPaint)
+    }
+
     fun search(query: String): Int {
         val terminal = session?.terminal ?: return 0
         val total = terminal.search(query)
@@ -1063,6 +1258,9 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         val left = x * cellW
         val right = (x + count) * cellW
         if (flags and FLAG_UNDERLINE != 0) {
+            // In the color the program gave the underline, as an editor does for an error's red wave.
+            val line = underlineColor(flags).takeIf { it != 0 } ?: ink
+            fillPaint.color = line
             // Kept inside the cell, for fonts with little room under the baseline.
             val top = min(baseline + thin, cellH - thin)
             when ((flags and UNDERLINE_MASK) shr UNDERLINE_SHIFT) {
@@ -1083,7 +1281,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                         path.rQuadTo(cellW / 4, rise, cellW / 2, 0f)
                         at += cellW
                     }
-                    linePaint.color = ink
+                    linePaint.color = line
                     linePaint.strokeWidth = thin
                     canvas.drawPath(path, linePaint)
                 }
@@ -1104,6 +1302,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                 }
                 else -> canvas.drawRect(left, top, right, top + thin, fillPaint)
             }
+            fillPaint.color = ink
         }
         if (flags and FLAG_STRIKE != 0) {
             val top = Math.round(cellH * 0.55f).toFloat()
@@ -1144,6 +1343,10 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     }
 
     private fun drawCursor(canvas: Canvas, cols: Int, rows: Int, defaultFg: Int, defaultBg: Int) {
+        copy?.let {
+            drawCopyCursor(canvas, it, cols, rows, defaultFg)
+            return
+        }
         if (!interactive || readOnly || meta[GhosttyTerminal.META_CURSOR_VISIBLE] == 0) return
         val x = meta[GhosttyTerminal.META_CURSOR_X]
         val y = meta[GhosttyTerminal.META_CURSOR_Y]
@@ -1354,6 +1557,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     }
 
     private fun sendPlainKey(key: RexKey) {
+        if (copyKey(key)) return
         val h = host ?: return
         typing()
         val sticky = h.consumeStickyMods()
@@ -1361,6 +1565,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     }
 
     private fun typed(text: String) {
+        if (copyText(text)) return
         val h = host ?: return
         typing()
         h.sendText(text)
@@ -1371,6 +1576,11 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         if (!interactive || readOnly) return super.onKeyDown(keyCode, event)
         val key = KeyMapper.fromEvent(event, 0, if (event.repeatCount > 0) "repeat" else "press")
             ?: return super.onKeyDown(keyCode, event)
+        if (copy != null) {
+            // Copy mode's keys go to it and not to the program, held modifiers and all.
+            if (!isModifierOnly(keyCode)) copyKey(key.copy(action = "press"))
+            return true
+        }
         if (isModifierOnly(keyCode)) {
             h.sendKey(key)
             return true
@@ -1385,6 +1595,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         val h = host ?: return super.onKeyUp(keyCode, event)
         if (!interactive || readOnly) return super.onKeyUp(keyCode, event)
         val key = KeyMapper.fromEvent(event, 0, "release") ?: return super.onKeyUp(keyCode, event)
+        if (copy != null) return true
         h.sendKey(key)
         return true
     }
@@ -1404,10 +1615,11 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         floor(((py - originY) / drawScale - scrollFrac) / cellH).toInt().coerceIn(0, max(0, meta[GhosttyTerminal.META_ROWS] - 1))
 
     /** Whether a program in the pane asked for taps and clicks. A saved pane has no program to send them to. */
-    private val wantsMouse get() = !readOnly && meta[GhosttyTerminal.META_MOUSE] != 0
+    private val wantsMouse get() = !readOnly && copy == null && meta[GhosttyTerminal.META_MOUSE] != 0
 
     // A saved pane has no program left to scroll for it.
-    private val appOwnsScroll get() = !readOnly && (meta[GhosttyTerminal.META_MOUSE] != 0 || meta[GhosttyTerminal.META_ALT] != 0)
+    // Nor has the copy that copy mode shows: a drag there moves through its own lines.
+    private val appOwnsScroll get() = !readOnly && copy == null && (meta[GhosttyTerminal.META_MOUSE] != 0 || meta[GhosttyTerminal.META_ALT] != 0)
 
     /**
      * Scrolls by [dy] pixels, positive towards newer lines. False when there was nowhere to go,
@@ -1468,6 +1680,13 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         }
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
+            copy?.let { c ->
+                // A tap puts copy mode's cursor where it lands.
+                c.mode.moveCursorTo(CopyPoint(cellX(e.x), c.mode.top + cellY(e.y).coerceAtLeast(0)))
+                copyChanged()
+                host?.onTapped()
+                return true
+            }
             if (selecting) {
                 clearSelection()
                 return true
@@ -1522,14 +1741,15 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         }
 
         override fun onLongPress(e: MotionEvent) {
-            if (scaling) return
+            // Copy mode has a selection of its own, made with its keys.
+            if (scaling || copy != null) return
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             startSelection(cellX(e.x), cellY(e.y))
         }
 
         /** A second tap selects the word under it. A program that takes the mouse gets the taps itself. */
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            if (scaling || wantsMouse) return false
+            if (scaling || wantsMouse || copy != null) return false
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             startSelection(cellX(e.x), cellY(e.y))
             doubleTapAt = SystemClock.uptimeMillis()
@@ -1963,6 +2183,9 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         super.onDetachedFromWindow()
         session?.removeListener(this)
         session = null
+        copy?.close()
+        copy = null
+        copyLive = null
         actionMode?.finish()
         removeCallbacks(blinkRunnable)
         removeCallbacks(flingRunnable)
@@ -2069,7 +2292,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         private const val HASH_PRIME = 0x100000001b3L
         private const val DECORATIONS = FLAG_UNDERLINE or FLAG_STRIKE or FLAG_OVERLINE
         /** What must match for two cells to be drawn in one run of text. */
-        private const val RUN_STYLE = FLAG_BOLD or FLAG_ITALIC or FLAG_FAINT or DECORATIONS or UNDERLINE_MASK
+        private const val RUN_STYLE = FLAG_BOLD or FLAG_ITALIC or FLAG_FAINT or DECORATIONS or UNDERLINE_MASK or UNDERLINE_COLOR_MASK
         /** Flags that make even an empty cell draw something. */
         private const val DRAWN_WHEN_EMPTY = FLAG_INVERSE or FLAG_SELECTED or DECORATIONS
         private const val REFLOW_FADE_MS = 160L

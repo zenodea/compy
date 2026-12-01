@@ -1,5 +1,8 @@
 package dev.compy.ui
 
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import dev.compy.AppState
 import dev.compy.Selection
 import dev.compy.rex.ClientCommand
@@ -44,6 +47,7 @@ internal fun perform(command: ClientCommand, controller: WorkspaceController, ui
             view?.windows.orEmpty().filter { it.id != keep }.forEach { connection.closeWindow(sessionId, it.id, message) }
         }
         ClientCommand.RenameTab -> controller.sheet = WorkspaceController.Sheet.RenameWindow
+        ClientCommand.MuteTab -> message(if (connection.toggleMuted(window?.id ?: return false)) "Window muted" else "Window unmuted")
         is ClientCommand.StepTab -> {
             val windows = view?.windows.orEmpty()
             val at = windows.indexOfFirst { it.id == window?.id }
@@ -125,7 +129,24 @@ internal fun perform(command: ClientCommand, controller: WorkspaceController, ui
             val side = command.side
             window?.neighbor(block, side)?.let { connection.moveBlock(sessionId, block, it, side.horizontal, side.before, message) }
         }
-        is ClientCommand.SendKey -> controller.sendKey(command.key, focused ?: return false)
+        // Straight to the program: a key a binding passes on, such as the prefix pressed twice, is not a shortcut again.
+        is ClientCommand.SendKey -> connection.sendKey(sessionId, focused ?: return false, command.key)
+        is ClientCommand.ResizePane -> if (!controller.resizePane(focused ?: return false, command.side, command.amount)) return false
+        ClientCommand.BalancePanes -> controller.balancePanes(window ?: return false)
+        is ClientCommand.EnterMode -> controller.setKeyMode(command.name)
+        ClientCommand.ExitMode -> controller.setKeyMode(null)
+        is ClientCommand.CopyMode -> {
+            val view = controller.view(focused ?: return false) ?: return false
+            val args = command.args
+            val did = view.copyAction(
+                command.action,
+                text = { (args?.get(it) as? JsonPrimitive)?.takeIf { p -> p.isString }?.content },
+                flag = { (args?.get(it) as? JsonPrimitive)?.booleanOrNull == true },
+                number = { (args?.get(it) as? JsonPrimitive)?.intOrNull },
+            )
+            if (!did) return false
+            if (command.action == "enter") view.showKeyboard()
+        }
 
         ClientCommand.Find -> ui.find()
         is ClientCommand.FindStep -> {
@@ -143,6 +164,7 @@ internal fun perform(command: ClientCommand, controller: WorkspaceController, ui
         ClientCommand.Palette -> ui.palette()
         ClientCommand.Overview -> ui.overview()
         ClientCommand.GoToAnything -> controller.sheet = WorkspaceController.Sheet.GoTo
+        ClientCommand.ForwardPort -> controller.sheet = WorkspaceController.Sheet.Forward
         ClientCommand.GoToDirectory -> controller.sheet = WorkspaceController.Sheet.Browse(focused ?: return false, insert = false)
         ClientCommand.InsertPath -> controller.sheet = WorkspaceController.Sheet.Browse(focused ?: return false, insert = true)
         ClientCommand.Sidebar -> ui.sidebar()

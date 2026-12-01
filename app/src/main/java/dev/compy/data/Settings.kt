@@ -21,8 +21,41 @@ enum class SizeMode {
     Keep,
 }
 
+/** The picture a host goes by. The same twelve as Renux, saved under the same names in lower case. */
+enum class HostIcon(val label: String) {
+    Laptop("Laptop"),
+    Desktop("Desktop"),
+    Server("Server"),
+    Cloud("Cloud"),
+    Storage("Storage"),
+    Board("Dev board"),
+    Router("Router"),
+    Phone("Phone"),
+    Home("Home"),
+    Work("Work"),
+    Game("Gaming"),
+    Lab("Lab");
+
+    val saved: String get() = name.lowercase()
+
+    companion object {
+        /** A host with no icon chosen is a server, as every host a phone reaches is another machine. */
+        fun of(saved: String?): HostIcon = entries.firstOrNull { it.saved == saved } ?: Server
+    }
+}
+
+/** What the agent board's cards are listed under. */
+enum class Grouping { None, Session, Host }
+
 @Serializable
-data class SavedServer(val id: String, val label: String, val url: String)
+data class SavedServer(val id: String, val label: String, val url: String, /** A [HostIcon]'s saved name, or null for the usual one. */ val icon: String? = null)
+
+/** The list with one of its entries a place earlier or later, or as it was when that place doesn't exist. */
+fun <T> List<T>.moved(index: Int, forward: Boolean): List<T> {
+    val to = if (forward) index + 1 else index - 1
+    if (index !in indices || to !in indices) return this
+    return toMutableList().also { it.add(to, it.removeAt(index)) }
+}
 
 @Serializable
 data class KeyDef(
@@ -48,6 +81,8 @@ data class Settings(
     /** "host" colors the app from the Rex host's theme; "wallpaper" uses Material You. */
     val appColors: String = "host",
     val hostThemes: Map<String, SavedTheme> = emptyMap(),
+    /** The key each SSH host was trusted with, by the name OpenSSH would know the host as. */
+    val sshHostKeys: Map<String, String> = emptyMap(),
     val themeMode: String = "system",
     val dynamicColor: Boolean = true,
     val amoled: Boolean = false,
@@ -74,8 +109,10 @@ data class Settings(
     val tapMovesCursor: Boolean = true,
     /** Ask before pasting several lines into a program that would run each as it arrives. */
     val pasteWarning: Boolean = true,
-    /** The agent board lists each column's cards under the names of their sessions. */
+    /** How the agent board grouped its cards before it could group by host. Read through [boardGroup]. */
     val boardBySession: Boolean = false,
+    /** The agent board lists each column's cards under the names of their sessions or hosts. Null until chosen. */
+    val boardGrouping: Grouping? = null,
     /** Agent panes last seen as a chat rather than a terminal, by block. */
     val chatPanes: Set<String> = emptySet(),
     /** Keep the screen on while an agent in a pane on screen is working. */
@@ -104,6 +141,9 @@ data class Settings(
     val lastServerId: String? = null,
     val lastSessionId: String? = null,
 )
+
+/** How the agent board groups its cards, which an older build saved as only whether it grouped by session. */
+val Settings.boardGroup: Grouping get() = boardGrouping ?: if (boardBySession) Grouping.Session else Grouping.None
 
 /** The most entries kept of anything remembered per pane, session or server. */
 const val MAX_REMEMBERED = 200

@@ -78,3 +78,63 @@ data class TabMove(val beforeWindowId: String?)
 
 /** Rounding in the fractions a layout is given in. */
 private const val EDGE = 0.001f
+
+/** A border to move: between the panes [beforeId] and [afterId], to [ratio] of the way across their split. */
+data class BorderMove(val splitId: String, val horizontal: Boolean, val beforeId: String, val afterId: String, val ratio: Float)
+
+private fun LayoutNode.leaves(): Int = when (this) {
+    is LayoutNode.Leaf -> 1
+    is LayoutNode.Split -> before.leaves() + after.leaves()
+}
+
+private fun LayoutNode.firstLeaf(): String = when (this) {
+    is LayoutNode.Leaf -> blockId
+    is LayoutNode.Split -> before.firstLeaf()
+}
+
+private fun LayoutNode.contains(blockId: String): Boolean = when (this) {
+    is LayoutNode.Leaf -> this.blockId == blockId
+    is LayoutNode.Split -> before.contains(blockId) || after.contains(blockId)
+}
+
+/** The innermost split around a pane that divides left from right, or top from bottom. Null when the pane has none that way. */
+fun nearestSplit(node: LayoutNode?, blockId: String, horizontal: Boolean): LayoutNode.Split? {
+    if (node !is LayoutNode.Split) return null
+    val side = when {
+        node.before.contains(blockId) -> node.before
+        node.after.contains(blockId) -> node.after
+        else -> return null
+    }
+    return nearestSplit(side, blockId, horizontal) ?: node.takeIf { it.horizontal == horizontal }
+}
+
+/**
+ * The moves that give every pane of a layout the same share: each split divides in proportion
+ * to how many panes are on either side of it. These are Renux's, outermost split first.
+ */
+fun balanceMoves(node: LayoutNode?): List<BorderMove> {
+    if (node !is LayoutNode.Split) return emptyList()
+    val before = node.before.leaves()
+    val ratio = before.toFloat() / (before + node.after.leaves())
+    return listOf(BorderMove(node.splitId, node.horizontal, node.before.firstLeaf(), node.after.firstLeaf(), ratio)) +
+        balanceMoves(node.before) + balanceMoves(node.after)
+}
+
+/**
+ * The move that resizes a pane towards [side] by [cells] of its terminal's cells, of which
+ * [across] fit the pane along that direction. [from] is the split's ratio to start from when it
+ * isn't the layout's own, as when a key is held and the last move hasn't come back yet. Null
+ * when the pane has no border that way to move.
+ */
+fun resizeMove(layout: LayoutNode?, blockId: String, side: Side, cells: Int, across: Int, from: (LayoutNode.Split) -> Float? = { null }): BorderMove? {
+    val split = nearestSplit(layout, blockId, side.horizontal) ?: return null
+    val pane = paneRects(layout).firstOrNull { it.first == blockId }?.second ?: return null
+    // One cell as a share of the split: the pane's cells are spread over its own share of it.
+    val paneShare = if (side.horizontal) pane.w else pane.h
+    val splitShare = if (side.horizontal) split.rect.w else split.rect.h
+    if (across <= 0 || splitShare <= 0f) return null
+    val delta = cells * (paneShare / across) / splitShare
+    val grow = side == Side.Right || side == Side.Down
+    val ratio = ((from(split) ?: split.ratio) + if (grow) delta else -delta).coerceIn(0.05f, 0.95f)
+    return BorderMove(split.splitId, side.horizontal, split.before.firstLeaf(), split.after.firstLeaf(), ratio)
+}

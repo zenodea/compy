@@ -12,7 +12,12 @@ or a tablet, with live terminals drawn through libghostty-vt.
 
 - **Your Rex sessions, as they are.** Sessions, windows and panes live on the Rex server, so they
   are the same here and in the Rex app. Drag panes to resize, move, split or close them, and keep
-  all your servers in one list.
+  all your servers in one list, each with a name and an icon you choose.
+- **A keyboard works as it does on a computer.** With one attached, the keys your Rex config
+  binds do the same here: single keys, sequences such as `ctrl+a` then `c`, and modes. Copy mode
+  selects with Vim's keys.
+- **The host's web pages and files.** A tap on a `localhost` link forwards that port to the phone
+  and opens it. A file or a whole folder downloads to the phone.
 - **Fast terminals.** Text is drawn with libghostty-vt, with scrollback, find, links and your own
   font. A key bar and a command palette make them usable by touch.
 - **An eye on your agents.** The Activity view sorts every pane into Needs you, Errors, Working,
@@ -49,7 +54,12 @@ Tailscale.
 
 4. In Compy, tap **Scan pairing code** and scan what it shows, or type the `ts.net` address.
 
-Sending files to a pane needs Rex with API revision 11 or later on the host.
+A host can also be reached over SSH, with no Tailscale and no Rex listener to set up: type
+`user@host` as the address. Compy shows a key of its own to add to `~/.ssh/authorized_keys` on
+the host, and asks you to check the host's key the first time.
+
+Sending files to a pane needs Rex with API revision 11 or later on the host. Questions a Rex
+action asks with `rex.ui.pick` or `rex.ui.input` show in Compy from revision 17.
 
 ### Agent chat
 
@@ -81,6 +91,11 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 Debug builds also accept `http://` addresses, for a local test server. Signing and publishing a
 release is described in [docs/RELEASING.md](docs/RELEASING.md).
 
+`./gradlew :app:testDebugUnitTest` runs the tests. Those in `app/src/test/java/dev/compy/live`
+run the app's own protocol code against a real Rex server and a real SSH server, and are skipped
+unless `COMPY_LIVE_REX` and the `COMPY_LIVE_SSH…` variables name a throwaway rig; each test file
+says what it needs. Never point them at a server you work in.
+
 ## Layout
 
 | Path | What it holds |
@@ -88,7 +103,7 @@ release is described in [docs/RELEASING.md](docs/RELEASING.md).
 | `app/src/main/java/dev/compy/` | Where the app starts, and the state its screens share |
 | `…/ui/` | The session list, the workspace and its panes, agent chat, the command palette, the key bar, settings and themes |
 | `…/term/` | The terminal view, the terminal model on libghostty-vt, keys, links, fonts |
-| `…/rex/` | The Rex protocol: control connection, terminal streams, layout model, uploads, agent transcripts |
+| `…/rex/` | The Rex protocol: control connection, terminal streams, layout model, uploads and downloads, port forwards, SSH tunnels, key bindings, agent transcripts |
 | `…/system/` | What runs outside the app's screens: alerts, the background connection, the widget, the tile, sharing, app icons and shortcuts |
 | `…/data/` | Settings |
 | `app/src/main/cpp/` | The bridge from Kotlin to libghostty-vt |

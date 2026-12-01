@@ -41,6 +41,17 @@ static inline jint rgb(GhosttyColorRgb c) {
   return (jint)(0xFF000000u | ((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | c.b);
 }
 
+/* An underline's own color (SGR 58) sits in the fifteen bits above everything else, five to a
+   channel with red on top, which no eye can tell from the eight it came as on a line this thin.
+   All zero means the underline has the text's color, so black is kept as the darkest blue. */
+#define UNDERLINE_COLOR_SHIFT 17
+
+static inline jint underline_color_bits(GhosttyColorRgb c) {
+  uint32_t v = ((uint32_t)(c.r >> 3) << 10) | ((uint32_t)(c.g >> 3) << 5) | (uint32_t)(c.b >> 3);
+  if (v == 0) v = 1;
+  return (jint)(v << UNDERLINE_COLOR_SHIFT);
+}
+
 /* Scrollback kept per terminal on the phone. A snapshot brings the server's own limit, which can
  * be far larger, and every pane Compy keeps warm holds its scrollback in memory. */
 #define SCROLLBACK_MAX_BYTES ((size_t)8 * 1024 * 1024)
@@ -381,7 +392,14 @@ JNIEXPORT jboolean JNICALL Java_dev_compy_term_GhosttyTerminal_nativeRender(
           if (style.flags & GHOSTTY_STYLE_FLAG_OVERLINE) flags |= FLAG_OVERLINE;
           if (style.flags & GHOSTTY_STYLE_FLAG_BLINK) flags |= FLAG_BLINK;
           int underline = GHOSTTY_STYLE_UNDERLINE(style);
-          if (underline != 0) flags |= FLAG_UNDERLINE | ((underline & 7) << UNDERLINE_SHIFT);
+          if (underline != 0) {
+            flags |= FLAG_UNDERLINE | ((underline & 7) << UNDERLINE_SHIFT);
+            if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_PALETTE) {
+              flags |= underline_color_bits(colors.palette[style.underline_color.value.palette]);
+            } else if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_RGB) {
+              flags |= underline_color_bits(style.underline_color.value.rgb);
+            }
+          }
         }
         GhosttyCell raw = 0;
         if (ghostty_render_state_row_cells_get(h->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw) == GHOSTTY_SUCCESS) {
@@ -544,6 +562,17 @@ static bool selection_points(Term* h, GhosttySelection* sel, GhosttyPointCoordin
   return ghostty_terminal_get(h->term, GHOSTTY_TERMINAL_DATA_SELECTION, sel) == GHOSTTY_SUCCESS &&
          ghostty_terminal_point_from_grid_ref(h->term, &sel->start, GHOSTTY_POINT_TAG_SCREEN, a) == GHOSTTY_SUCCESS &&
          ghostty_terminal_point_from_grid_ref(h->term, &sel->end, GHOSTTY_POINT_TAG_SCREEN, b) == GHOSTTY_SUCCESS;
+}
+
+// Makes the selection a block of cells between its two ends, or the run of text between them.
+JNIEXPORT jboolean JNICALL Java_dev_compy_term_GhosttyTerminal_nativeSelectionRectangle(
+    JNIEnv* env, jclass cls, jlong handle, jboolean rectangle) {
+  Term* h = (Term*)(intptr_t)handle;
+  GhosttySelection sel;
+  memset(&sel, 0, sizeof(sel));
+  if (ghostty_terminal_get(h->term, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) != GHOSTTY_SUCCESS) return JNI_FALSE;
+  sel.rectangle = rectangle != JNI_FALSE;
+  return ghostty_terminal_set(h->term, GHOSTTY_TERMINAL_OPT_SELECTION, &sel) == GHOSTTY_SUCCESS;
 }
 
 // Makes the selection's first or last end the one that nativeExtendSelection moves.

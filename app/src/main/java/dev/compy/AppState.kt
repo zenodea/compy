@@ -10,12 +10,22 @@ import android.os.SystemClock
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import dev.compy.data.HostIcon
 import dev.compy.data.SavedServer
+import dev.compy.data.moved
 import dev.compy.data.SavedTheme
 import dev.compy.data.Settings
 import dev.compy.data.SettingsStore
 import dev.compy.rex.ConnectionState
+import dev.compy.rex.FetchProgress
+import dev.compy.rex.summary
+import dev.compy.system.DownloadsSink
 import dev.compy.rex.ServerConfig
+import dev.compy.rex.SshAddress
+import dev.compy.rex.SshHostKey
+import dev.compy.rex.SshTunnel
+import dev.compy.system.SshKeys
+import java.util.concurrent.ConcurrentHashMap
 import dev.compy.system.AlertNotifier
 import dev.compy.system.AppIcons
 import dev.compy.system.Shortcuts
@@ -24,6 +34,7 @@ import dev.compy.system.WatchService
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.TerminalColors
 import dev.compy.term.TerminalFonts
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -187,26 +198,63 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         )
     }
 
+    /** Compy's own SSH key, which SSH hosts are given the public half of. */
+    val sshKeys = SshKeys(context)
+
+    /** The SSH connection each SSH host's server is reached through, by server. */
+    private val tunnels = ConcurrentHashMap<String, SshTunnel>()
+
+    /** Host keys trusted a moment ago, which saving hasn't caught up with yet. */
+    private val trustedNow = ConcurrentHashMap<String, SshHostKey>()
+
+    /** The SSH connection behind a server, or null for one reached directly. */
+    fun sshTunnel(serverId: String): SshTunnel? = tunnels[serverId]
+
+    /** Accepts the key an SSH host showed, and tries the host again. */
+    fun trustSshHost(serverId: String) {
+        val tunnel = tunnels[serverId] ?: return
+        val shown = tunnel.untrusted.value?.key ?: return
+        trustedNow[tunnel.address.knownAs] = shown
+        updateSettings { it.copy(sshHostKeys = it.sshHostKeys + (tunnel.address.knownAs to shown.saved)) }
+        tunnel.close()
+        _connections.value[serverId]?.retryNow()
+    }
+
     private fun syncConnections(saved: List<SavedServer>) {
         val current = _connections.value
         val next = saved.associate { s ->
             val existing = current[s.id]
             s.id to if (existing != null && existing.config.url == s.url) {
                 // Only a new address needs a new connection.
-                existing.also { it.rename(s.label) }
+                existing.also { it.rename(s.label, s.icon) }
             } else {
                 existing?.shutdown()
+                tunnels.remove(s.id)?.close()
+                val tunnel = SshAddress.parse(s.url)?.takeIf { SshAddress.isSsh(s.url) }?.let { address ->
+                    SshTunnel(
+                        address,
+                        identity = { sshKeys.pair() },
+                        trusted = { trustedNow[address.knownAs] ?: SshHostKey.ofSaved(settings.value.sshHostKeys[address.knownAs]) },
+                    )
+                }
+                if (tunnel != null) tunnels[s.id] = tunnel
                 ServerConnection(
-                    ServerConfig(s.id, s.url), s.label, http, scope,
+                    // Behind a tunnel every request goes to a stand-in address, and the tunnel's sockets carry it.
+                    ServerConfig(s.id, s.url, if (tunnel != null) SshTunnel.BASE_URL else s.url), s.label,
+                    tunnel?.let { http.newBuilder().socketFactory(it.socketFactory).build() } ?: http, scope,
                     clientLabel = Build.MODEL ?: "Android",
                     clientVersion = BuildConfigVersion,
+                    icon = s.icon,
                 ).also {
                     it.acceptsClipboard = { _foreground.value }
                     if (_foreground.value || watching) it.connect()
                 }
             }
         }
-        current.filterKeys { it !in next }.values.forEach { it.shutdown() }
+        current.filterKeys { it !in next }.forEach { (id, connection) ->
+            connection.shutdown()
+            tunnels.remove(id)?.close()
+        }
         _connections.value = next
     }
 
@@ -321,16 +369,65 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
     fun removeServer(id: String) {
         // Through select, so the next launch doesn't reopen a session on a server that's gone.
         if (_selection.value?.serverId == id) select(null)
-        updateSettings { it.copy(hostThemes = it.hostThemes - id) }
+        // Its host's key is forgotten with it, unless another server is on the same host, so a
+        // host whose key changed for good reason can be added again and trusted afresh.
+        val host = tunnels[id]?.address?.knownAs?.takeIf { known -> tunnels.none { (other, t) -> other != id && t.address.knownAs == known } }
+        if (host != null) trustedNow.remove(host)
+        updateSettings { it.copy(hostThemes = it.hostThemes - id, sshHostKeys = if (host != null) it.sshHostKeys - host else it.sshHostKeys) }
         scope.launch { store.updateServers { list -> list.filterNot { it.id == id } } }
     }
 
-    fun renameServer(id: String, label: String) {
-        scope.launch { store.updateServers { list -> list.map { if (it.id == id) it.copy(label = label) else it } } }
+    fun renameServer(id: String, label: String, icon: HostIcon) {
+        scope.launch { store.updateServers { list -> list.map { if (it.id == id) it.copy(label = label, icon = icon.saved) else it } } }
+    }
+
+    /** Moves a server a place up or down the list, which is the order every screen shows them in. */
+    fun moveServer(id: String, down: Boolean) {
+        scope.launch { store.updateServers { list -> list.moved(list.indexOfFirst { it.id == id }, down) } }
     }
 
     fun updateSettings(change: (Settings) -> Settings) {
         scope.launch { store.updateSettings(change) }
+    }
+
+    /** Things to tell the person whichever screen is up, such as how a download ended. */
+    private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val notices: SharedFlow<String> = _notices.asSharedFlow()
+
+    fun notice(text: String) {
+        _notices.tryEmit(text)
+    }
+
+    /** The download under way, or null. One at a time, which keeps its progress to one line. */
+    private val _download = MutableStateFlow<FetchProgress?>(null)
+    val download: StateFlow<FetchProgress?> = _download.asStateFlow()
+    private var downloadJob: Job? = null
+
+    /**
+     * Saves a file, or a folder and everything in it, from a pane's machine to the phone's
+     * Downloads. It runs here and not with a screen, so it carries on while other things are
+     * looked at, and says how it ended as a notice.
+     */
+    fun download(connection: ServerConnection, sessionId: String, blockId: String, path: String) {
+        if (downloadJob?.isActive == true) return notice("A download is already running")
+        _download.value = FetchProgress(path.trimEnd('/').substringAfterLast('/').ifEmpty { path }, folder = false, files = 0, skipped = 0, bytes = 0, total = -1)
+        downloadJob = scope.launch(Dispatchers.IO) {
+            try {
+                val fetched = connection.fetch(sessionId, blockId, path, DownloadsSink(context)) { _download.value = it }
+                notice(fetched.summary())
+            } catch (e: CancellationException) {
+                notice("Download stopped")
+                throw e
+            } catch (e: Exception) {
+                notice(e.message ?: "Couldn't download that")
+            } finally {
+                _download.value = null
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        downloadJob?.cancel()
     }
 
     /**

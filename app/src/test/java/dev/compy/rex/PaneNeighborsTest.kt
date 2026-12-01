@@ -77,4 +77,53 @@ class PaneNeighborsTest {
         assertNull(tabs.tabMoveTarget("w3", forward = true))
         assertNull(tabs.tabMoveTarget("gone", forward = true))
     }
+
+    // The same three panes with the part of the window each node fills, as a server sends them.
+    private val placed = LayoutNode.Split(
+        whole, "outer", true, 0.5f,
+        LayoutNode.Leaf(FractionRect(0f, 0f, 0.5f, 1f), "a"),
+        LayoutNode.Split(
+            FractionRect(0.5f, 0f, 0.5f, 1f), "inner", false, 0.5f,
+            LayoutNode.Leaf(FractionRect(0.5f, 0f, 0.5f, 0.5f), "b"),
+            LayoutNode.Leaf(FractionRect(0.5f, 0.5f, 0.5f, 0.5f), "c"),
+        ),
+    )
+
+    @Test fun findsTheBorderToMoveForAPane() {
+        assertEquals("outer", nearestSplit(placed, "b", horizontal = true)?.splitId)
+        assertEquals("inner", nearestSplit(placed, "b", horizontal = false)?.splitId)
+        assertEquals("outer", nearestSplit(placed, "a", horizontal = true)?.splitId)
+        // a fills the window's height, so it has no border above or below.
+        assertNull(nearestSplit(placed, "a", horizontal = false))
+        assertNull(nearestSplit(placed, "nowhere", horizontal = true))
+    }
+
+    @Test fun resizesByCellsOfThePane() {
+        // a is half the window and 40 columns wide, so the window is 80: 4 columns are a twentieth.
+        val right = resizeMove(placed, "a", Side.Right, 4, across = 40)!!
+        assertEquals(BorderMove("outer", true, "a", "b", 0.55f), right)
+        assertEquals(0.45f, resizeMove(placed, "a", Side.Left, 4, across = 40)!!.ratio, 0.0001f)
+        // b is half of the inner split and 12 rows tall, so 3 rows are an eighth of that split.
+        val down = resizeMove(placed, "b", Side.Down, 3, across = 12)!!
+        assertEquals("inner", down.splitId)
+        assertEquals(listOf("b", "c"), listOf(down.beforeId, down.afterId))
+        assertEquals(0.625f, down.ratio, 0.0001f)
+        // A key held down goes on from where the last move left the border.
+        assertEquals(0.75f, resizeMove(placed, "b", Side.Down, 3, across = 12) { 0.625f }!!.ratio, 0.0001f)
+        // Never to nothing.
+        assertEquals(0.95f, resizeMove(placed, "a", Side.Right, 400, across = 40)!!.ratio, 0.0001f)
+        assertNull(resizeMove(placed, "a", Side.Down, 3, across = 24))
+        assertNull(resizeMove(placed, "a", Side.Right, 3, across = 0))
+    }
+
+    @Test fun balancesByHowManyPanesAreOnEachSide() {
+        // One pane on the left and two on the right: the left gets a third.
+        val moves = balanceMoves(placed)
+        assertEquals(2, moves.size)
+        assertEquals("outer", moves[0].splitId)
+        assertEquals(1f / 3f, moves[0].ratio, 0.0001f)
+        assertEquals(BorderMove("inner", false, "b", "c", 0.5f), moves[1])
+        assertEquals(emptyList<BorderMove>(), balanceMoves(leaf("a")))
+        assertEquals(emptyList<BorderMove>(), balanceMoves(null))
+    }
 }

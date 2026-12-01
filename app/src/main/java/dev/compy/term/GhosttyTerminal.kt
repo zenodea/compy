@@ -85,6 +85,9 @@ class GhosttyTerminal private constructor(private var handle: Long) {
     /** Moves the selection's end to a cell, keeping its start even when that has scrolled out of view. */
     fun extendSelection(x: Int, y: Int) = synchronized(lock) { handle != 0L && nativeExtendSelection(handle, x, y) }
 
+    /** Makes the selection a block of cells with its ends as opposite corners, or back into a run of text. */
+    fun selectionRectangle(on: Boolean) = synchronized(lock) { handle != 0L && nativeSelectionRectangle(handle, on) }
+
     /** Makes the selection's first or last end the one [extendSelection] moves. */
     fun grabSelection(first: Boolean) = synchronized(lock) { handle != 0L && nativeGrabSelection(handle, first) }
 
@@ -208,6 +211,7 @@ class GhosttyTerminal private constructor(private var handle: Long) {
         @JvmStatic private external fun nativeSelectWord(h: Long, x: Int, y: Int): Boolean
         @JvmStatic private external fun nativeExtendSelection(h: Long, x: Int, y: Int): Boolean
         @JvmStatic private external fun nativeGrabSelection(h: Long, first: Boolean): Boolean
+        @JvmStatic private external fun nativeSelectionRectangle(h: Long, rectangle: Boolean): Boolean
         @JvmStatic private external fun nativeSelectionBounds(h: Long, out: IntArray): Boolean
         @JvmStatic private external fun nativeClearSelection(h: Long)
         // Text comes back as UTF-8 bytes, since JNI's own strings can't carry all of it safely.

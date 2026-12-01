@@ -164,10 +164,12 @@ fun CommandPalette(
         }
         add("Compose a message", "composer voice long", onCompose)
         add("Go to anything", "jump switch session window tab pane folder recent") { controller.sheet = WorkspaceController.Sheet.GoTo }
+        add("Forward a port…", "localhost tunnel browser dev server web open") { controller.sheet = WorkspaceController.Sheet.Forward }
         focused?.let { block ->
             add("Go to a folder", "directory cd browse change") { controller.sheet = WorkspaceController.Sheet.Browse(block, insert = false) }
             add("Insert a path", "file folder browse type") { controller.sheet = WorkspaceController.Sheet.Browse(block, insert = true) }
             add("Paste", "clipboard picture image screenshot file attach upload") { controller.pasteClipboard(block) }
+            add("Copy mode", "select keyboard vim yank scrollback history cursor") { controller.copyMode(block) }
             add("Rename pane", "label name") { controller.sheet = WorkspaceController.Sheet.RenamePane(block) }
             add("Move pane to another window", "tab") { controller.sheet = WorkspaceController.Sheet.MoveToWindow(block) }
             add("Move pane to a new window", "tab") { connection.placeInNewWindow(session, block, onMessage) }
@@ -190,7 +192,15 @@ fun CommandPalette(
         window?.let { add("New floating pane", "popup layer overlay") { connection.newFloatingPane(session, it.id, nextFloatBounds(it), onMessage) } }
         add("Detached panes", "background hidden running list", onDetached)
         add("New window", "tab") { connection.newWindow(session, onMessage) }
+        window?.let {
+            val muted = it.id in connection.mutedWindows.value
+            add(if (muted) "Unmute this window" else "Mute this window", "tab silence quiet notifications alerts bell") {
+                onMessage(if (connection.toggleMuted(it.id)) "Window muted" else "Window unmuted")
+            }
+        }
         add("All windows", "overview tabs", onOverview)
+        // Asks first, as ending it from anywhere else does.
+        add("End session…", "close kill quit destroy") { controller.sheet = WorkspaceController.Sheet.EndSession }
     }
     val all = own + keymap?.let { rexCommands(it, controller, onMessage, onClose) }.orEmpty()
     val shown = if (query.isBlank()) {

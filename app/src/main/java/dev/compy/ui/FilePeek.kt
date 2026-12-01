@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -114,7 +116,7 @@ private fun peeked(context: Context, bytes: ByteArray): Peeked {
  * one that was named marked and in view, or the picture, or a PDF's first page. From here its
  * path can be copied, or the file opened in an editor in a new pane beside this one.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FilePeek(controller: WorkspaceController, peek: WorkspaceController.Peek, onClose: () -> Unit) {
     val context = LocalContext.current.applicationContext
@@ -197,11 +199,18 @@ fun FilePeek(controller: WorkspaceController, peek: WorkspaceController.Peek, on
                     )
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.End) {
+            // Wraps onto a second line on a narrow phone, where four buttons don't fit on one.
+            FlowRow(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = {
                     controller.copy(path)
                     controller.showMessage("Path copied")
                 }) { Text("Copy path") }
+                // Works where the preview doesn't: on a folder, which is saved with all that is
+                // in it, and on a file too large to show.
+                TextButton(onClick = {
+                    onClose()
+                    controller.app.download(controller.connection, controller.sessionId, peek.blockId, path)
+                }) { Text("Download") }
                 TextButton(
                     enabled = problem == null,
                     onClick = {

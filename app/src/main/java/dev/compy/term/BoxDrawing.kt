@@ -60,7 +60,7 @@ internal object BoxDrawing {
         in 0x2500..0x257F -> cp in table || cp in 0x256D..0x2573
         in 0x2580..0x259F -> true
         in 0x2800..0x28FF -> true
-        in 0xE0B0..0xE0B3 -> true
+        in 0xE0B0..0xE0BF -> true
         in 0x1FB00..0x1FB3B -> true
         else -> false
     }
@@ -97,7 +97,7 @@ internal object BoxDrawing {
             in 0x2571..0x2573 -> diagonal(canvas, cp, x, y, w, h, thin)
             in 0x2580..0x259F -> block(canvas, cp, x, y, w, h)
             in 0x2800..0x28FF -> braille(canvas, cp, x, y, w, h)
-            in 0xE0B0..0xE0B3 -> powerline(canvas, cp, x, y, w, h, thin)
+            in 0xE0B0..0xE0BF -> powerline(canvas, cp, x, y, w, h, thin)
             in 0x1FB00..0x1FB3B -> sextant(canvas, cp, x, y, w, h)
             else -> {
                 val dashes = dashCount(cp)
@@ -356,21 +356,62 @@ internal object BoxDrawing {
         }
     }
 
-    /** The arrows that end a prompt's or status line's segments, filling the cell's whole height. */
+    /**
+     * The shapes that end a prompt's or status line's segments: arrows, half circles and corner
+     * triangles, each filled or as a line. A font draws them at the size of its own glyph box,
+     * which rarely fills the cell; drawn here they reach the cell's edges, so segments join.
+     */
     private fun powerline(canvas: Canvas, cp: Int, x: Float, y: Float, w: Float, h: Float, thin: Float) {
-        val pointsRight = cp == 0xE0B0 || cp == 0xE0B1
-        val base = if (pointsRight) x else x + w
-        val tip = if (pointsRight) x + w else x
         path.rewind()
-        path.moveTo(base, y)
-        path.lineTo(tip, y + h / 2)
-        path.lineTo(base, y + h)
-        if (cp == 0xE0B0 || cp == 0xE0B2) {
-            path.close()
-            smooth.style = Paint.Style.FILL
-        } else {
-            stroke(thin)
-        }
+        val filled = powerlineShape(path, cp, x, y, w, h)
+        if (filled) smooth.style = Paint.Style.FILL else stroke(thin)
         canvas.drawPath(path, smooth)
+    }
+
+    /** Puts the outline of a Powerline separator in [into], and says whether it is to be filled or drawn as a line. */
+    internal fun powerlineShape(into: Path, cp: Int, x: Float, y: Float, w: Float, h: Float): Boolean {
+        val r = x + w
+        val b = y + h
+        when (cp) {
+            // Arrows: the flat side on the edge they point away from.
+            0xE0B0, 0xE0B1, 0xE0B2, 0xE0B3 -> {
+                val pointsRight = cp == 0xE0B0 || cp == 0xE0B1
+                val base = if (pointsRight) x else r
+                into.moveTo(base, y)
+                into.lineTo(if (pointsRight) r else x, y + h / 2)
+                into.lineTo(base, b)
+                if (cp == 0xE0B0 || cp == 0xE0B2) into.close()
+            }
+            // Half circles, as wide as the cell and as tall, bulging the way they point.
+            0xE0B4, 0xE0B5 -> {
+                into.arcTo(x - w, y, r, b, -90f, 180f, true)
+                if (cp == 0xE0B4) into.close()
+            }
+            0xE0B6, 0xE0B7 -> {
+                into.arcTo(x, y, r + w, b, 90f, 180f, true)
+                if (cp == 0xE0B6) into.close()
+            }
+            // Triangles that fill the half of the cell on one side of a diagonal.
+            0xE0B8 -> into.triangle(x, y, x, b, r, b)
+            0xE0BA -> into.triangle(r, y, r, b, x, b)
+            0xE0BC -> into.triangle(x, y, r, y, x, b)
+            0xE0BE -> into.triangle(x, y, r, y, r, b)
+            // The lines along those diagonals: two fall to the right, two rise.
+            else -> {
+                val rises = cp == 0xE0BB || cp == 0xE0BD
+                into.moveTo(if (rises) r else x, y)
+                into.lineTo(if (rises) x else r, b)
+            }
+        }
+        return cp in FILLED_POWERLINE
+    }
+
+    private val FILLED_POWERLINE = setOf(0xE0B0, 0xE0B2, 0xE0B4, 0xE0B6, 0xE0B8, 0xE0BA, 0xE0BC, 0xE0BE)
+
+    private fun Path.triangle(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float) {
+        moveTo(ax, ay)
+        lineTo(bx, by)
+        lineTo(cx, cy)
+        close()
     }
 }

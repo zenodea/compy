@@ -13,6 +13,17 @@ import androidx.core.net.toUri
 import dev.compy.AppState
 import dev.compy.data.KeyDef
 import dev.compy.data.SizeMode
+import dev.compy.rex.ForwardTarget
+import dev.compy.rex.balanceMoves
+import dev.compy.rex.resizeMove
+import dev.compy.rex.Side
+import dev.compy.rex.BorderMove
+import dev.compy.rex.ClientCommand
+import dev.compy.rex.ClientActions
+import dev.compy.rex.RexBinding
+import dev.compy.rex.RexKeymap
+import dev.compy.rex.KeyStroke
+import dev.compy.rex.KeyChords
 import dev.compy.rex.RexKey
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.TranscriptFeed
@@ -20,6 +31,7 @@ import dev.compy.rex.neighbor
 import dev.compy.rex.hostSetupCommand
 import dev.compy.rex.shellSetupCommand
 import dev.compy.term.TerminalView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -111,14 +123,130 @@ class WorkspaceController(
     private fun target(): String? = focusedBlockId ?: views.keys.firstOrNull()
 
     fun sendKey(key: RexKey, blockId: String? = target()) {
-        connection.sendKey(sessionId, blockId ?: return, key)
+        val block = blockId ?: return
+        // A pane in copy mode takes the key bar's keys itself: arrows move its cursor, esc leaves.
+        if (views[block]?.copyKey(key) == true) return
+        if (shortcut(block, key, held = false)) return
+        connection.sendKey(sessionId, block, key)
+    }
+
+    // Keyboard shortcuts: the host's key bindings, acted on here as Renux acts on them.
+
+    private val chords = KeyChords()
+    private var keymap: RexKeymap? = null
+
+    /** Keys whose press was a shortcut's, so that their release is not sent to the program either. */
+    private val swallowed = HashSet<String>()
+
+    /** What the keys are waiting for, to show: the mode they are in, or the start of a sequence. */
+    var keyHint by mutableStateOf<String?>(null)
+        private set
+
+    private fun showHint() {
+        val hint = chords.hint()
+        keyHint = hint
+        val focused = focusedView()
+        views.values.forEach { it.keyHint = if (it === focused) hint else null }
+    }
+
+    /** Takes the bindings the server reports, whenever it reports them. */
+    fun loadKeymap(map: RexKeymap) {
+        keymap = map
+        chords.load(map.keys)
+        showHint()
+    }
+
+    /** Enters a key mode, in which only that mode's keys do anything, or with null leaves it. */
+    fun setKeyMode(name: String?) {
+        chords.mode = name
+        showHint()
+    }
+
+    /**
+     * Gives a key to the shortcuts first. True when it was one's: a binding of the host's config,
+     * part of a sequence such as `ctrl+a` then `c`, a key inside a mode, or one of Compy's own.
+     * The key then does not reach the program. [held] is for a real key, whose release follows.
+     */
+    fun shortcut(blockId: String, key: RexKey, held: Boolean): Boolean {
+        if (key.action == "release") return swallowed.remove(key.key)
+        val stroke = KeyStroke.of(key) ?: return false
+        val outcome = chords.press(stroke)
+        showHint()
+        when (outcome) {
+            KeyChords.Outcome.Taken -> Unit
+            is KeyChords.Outcome.Run -> {
+                val binding = outcome.binding
+                if (binding.action == "client.key.forward") {
+                    // Bound to a Lua function: the server runs it, told which keys came before.
+                    connection.sendKey(sessionId, blockId, key, outcome.prefix)
+                    // Its release goes to the server as well, so the key isn't remembered as swallowed.
+                    return true
+                }
+                runBound(binding, blockId)
+            }
+            KeyChords.Outcome.Pass -> {
+                val own = OWN_KEYS[stroke] ?: return false
+                if (!performOwn(own, blockId)) return false
+            }
+        }
+        if (held) swallowed += key.key
+        return true
+    }
+
+    private fun runBound(binding: RexBinding, blockId: String) {
+        val action = binding.action
+        val local = keymap?.isLua(action) != true && (action.startsWith("pane.") || action.startsWith("client.") || action.startsWith("session."))
+        if (!local) {
+            connection.runAction(sessionId, blockId, action, binding.args) { showMessage(it) }
+            return
+        }
+        val command = ClientActions.parse(action, binding.args as? JsonObject)
+        if (command == null || connection.performer?.invoke(sessionId, command) != true) showMessage("Compy can't do $action yet")
+    }
+
+    private fun performOwn(command: ClientCommand?, blockId: String): Boolean {
+        // Copy has no command: it is only the keyboard's.
+        if (command == null) return views[blockId]?.copySelection() == true
+        return connection.performer?.invoke(sessionId, command) == true
+    }
+
+    private var lastMove: BorderMove? = null
+    private var lastMoveAt = 0L
+
+    /** Moves the border on a pane's [side] by [cells] of its terminal's cells. False when it has no border that way. */
+    fun resizePane(blockId: String, side: Side, cells: Int): Boolean {
+        val layout = connection.views.value[sessionId]?.windowOf(blockId)?.tiledLayer?.layout ?: return false
+        val (cols, rows) = views[blockId]?.grid ?: return false
+        val now = android.os.SystemClock.uptimeMillis()
+        // A key held down asks again before the last move has come back in the layout.
+        val move = resizeMove(layout, blockId, side, cells, if (side.horizontal) cols else rows) { split ->
+            lastMove?.takeIf { it.splitId == split.splitId && now - lastMoveAt < 1_500 }?.ratio
+        } ?: return false
+        lastMove = move
+        lastMoveAt = now
+        connection.resizePane(sessionId, move.horizontal, move.beforeId, move.afterId, move.ratio)
+        return true
+    }
+
+    /** Gives every pane of a window the same share of it. */
+    fun balancePanes(window: dev.compy.rex.WindowView) {
+        balanceMoves(window.tiledLayer?.layout).forEach { connection.resizePane(sessionId, it.horizontal, it.beforeId, it.afterId, it.ratio) }
+    }
+
+    /** Starts selecting with the keyboard in a pane, and brings the keyboard up to do it with. */
+    fun copyMode(blockId: String) {
+        val view = views[blockId]
+        if (view?.enterCopyMode() == true) view.showKeyboard() else showMessage("Couldn't start copy mode just now. Try again.")
     }
 
     /** Sends typed text. Long text and multi-line text go as a paste, so it arrives in one piece. */
     fun sendText(text: String, blockId: String? = target()) {
         val block = blockId ?: return
+        if (views[block]?.copyText(text) == true) return
+        // Typed after the start of a sequence, or inside a mode, the text is keys for those.
+        val forKeys = chords.pending || chords.mode != null
         connection.clearAttention(block)
-        if (text.length > MAX_TYPED || (text.contains('\n') && text != "\n")) {
+        if (!forKeys && (text.length > MAX_TYPED || (text.contains('\n') && text != "\n"))) {
             connection.paste(sessionId, block, text)
             return
         }
@@ -132,6 +260,8 @@ class WorkspaceController(
                 '\t'.code -> if (sticky == 0) RexKey.TAB else RexKey("tab", RexKey.modsString(sticky))
                 else -> RexKey.forChar(cp, sticky)
             }
+            // With a modifier latched on the key bar, a typed letter can be a shortcut: ctrl, then a.
+            if ((sticky != 0 || chords.pending || chords.mode != null) && shortcut(block, key, held = false)) continue
             connection.sendKey(sessionId, block, key)
         }
     }
@@ -255,6 +385,8 @@ class WorkspaceController(
     sealed interface Sheet {
         /** Every session, window and pane, to go to one by name. */
         data object GoTo : Sheet
+        /** The ports of the host that can be forwarded to this phone, and the ones that are. */
+        data object Forward : Sheet
         /** The folders on a pane's machine, to change to one or to type a path. */
         data class Browse(val blockId: String, val insert: Boolean) : Sheet
         /** The session's other windows, to move a pane into one. */
@@ -285,6 +417,33 @@ class WorkspaceController(
             s.copy(paneFontSizes = if (sizes.size > MAX_PANE_SIZES) sizes.entries.drop(sizes.size - MAX_PANE_SIZES).associate { it.toPair() } else sizes)
         }
     }
+
+    private fun browse(url: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { showMessage("No app can open that link") }
+    }
+
+    /**
+     * Forwards a port of the host to this phone, and with [open] shows the page it serves in a
+     * browser. A forward already open to the same place is used again.
+     */
+    fun forward(target: ForwardTarget, open: Boolean) {
+        app.scope.launch(Dispatchers.Main) {
+            try {
+                val forward = connection.forwards.open(sessionId, target)
+                showMessage("${target.label} is at 127.0.0.1:${forward.localPort} on this phone")
+                if (open) browse(target.rewrite(forward.localPort))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showMessage(e.message ?: "Couldn't forward that port")
+            }
+        }
+    }
+
+    /** Shows what a forward that is already open serves. */
+    fun openForward(forward: dev.compy.rex.PortForward) = browse(forward.target.rewrite(forward.localPort))
 
     /** A file on a pane's machine that the person asked to see. */
     data class Peek(val blockId: String, val path: String, val line: Int)
@@ -441,7 +600,10 @@ class WorkspaceController(
     fun host(blockId: String, onTap: () -> Unit) = object : TerminalView.Host {
         override fun showMessage(text: String) = this@WorkspaceController.showMessage(text)
 
-        override fun sendKey(key: RexKey) = connection.sendKey(sessionId, blockId, key)
+        override fun sendKey(key: RexKey) {
+            // From a keyboard: a shortcut first, and the program only if it is nobody's.
+            if (!shortcut(blockId, key, held = true)) connection.sendKey(sessionId, blockId, key)
+        }
         override fun sendText(text: String) = this@WorkspaceController.sendText(text, blockId)
         override fun paste(text: String) = pasteChecked(text, blockId)
         override fun pasteClipboard() = this@WorkspaceController.pasteClipboard(blockId)
@@ -486,9 +648,9 @@ class WorkspaceController(
         override fun clipboardText() = this@WorkspaceController.clipboardText()
 
         override fun openUrl(url: String) {
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }.onFailure { this@WorkspaceController.showMessage("No app can open that link") }
+            // A link to the host's own localhost leads nowhere from a phone, so it is forwarded first.
+            val local = ForwardTarget.ofRemoteLink(url)
+            if (local != null) forward(local, open = true) else browse(url)
         }
     }
 
@@ -549,6 +711,22 @@ class WorkspaceController(
     }
 
     companion object {
+
+        /**
+         * Compy's own keys, for a keyboard: the ones Renux has built in, on the same keys. They
+         * apply only to a key the host's config leaves alone. Null stands for copying the selection.
+         */
+        private val OWN_KEYS: Map<KeyStroke, ClientCommand?> = mapOf(
+            KeyStroke.named("ctrl+shift+c")!! to null,
+            KeyStroke.named("ctrl+shift+v")!! to ClientCommand.Paste,
+            KeyStroke.named("ctrl+shift+f")!! to ClientCommand.Find,
+            KeyStroke.named("ctrl+=")!! to ClientCommand.FontSize(1),
+            KeyStroke.named("ctrl+shift+=")!! to ClientCommand.FontSize(1),
+            KeyStroke.named("ctrl+-")!! to ClientCommand.FontSize(-1),
+            KeyStroke.named("ctrl+0")!! to ClientCommand.FontSize(0),
+            // Also offered to the server as a binding. This is for a server too old to take one.
+            KeyStroke.named("ctrl+shift+space")!! to ClientCommand.CopyMode("enter", null),
+        )
         private const val MAX_TYPED = 64
         private const val MAX_PANE_SIZES = 100
         /** The most text of a conversation that is kept, about 12 MB before it is compressed. */

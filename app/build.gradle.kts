@@ -20,8 +20,8 @@ android {
         applicationId = "dev.compy"
         minSdk = 34
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.2.20"
+        versionCode = 26
+        versionName = "0.2.21"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild {
             cmake {
@@ -125,6 +125,10 @@ dependencies {
     implementation(libs.camera.lifecycle)
     implementation(libs.camera.view)
     implementation(libs.zxing)
+    // SSH hosts: the protocol, and the Ed25519 and X25519 it needs, which Android's own
+    // crypto doesn't offer in the form the library looks for.
+    implementation(libs.jsch)
+    implementation(libs.bouncycastle)
 
     testImplementation(libs.junit)
 }

@@ -42,8 +42,12 @@ sealed interface ConnectionState {
  */
 data class Alert(val serverId: String, val sessionId: String, val blockId: String, val text: String, val always: Boolean = false)
 
-/** A saved server's address. Its name is [ServerConnection.label], which can change. */
-data class ServerConfig(val id: String, val url: String)
+/**
+ * A saved server's address. Its name is [ServerConnection.label], which can change. [base] is
+ * where its HTTP requests go, which for a server behind an SSH tunnel is a stand-in address
+ * whose connections the tunnel carries.
+ */
+data class ServerConfig(val id: String, val url: String, val base: String = url)
 
 /**
  * Everything Compy knows about one Rex server, kept current from its event stream, plus the calls
@@ -56,14 +60,20 @@ class ServerConnection(
     private val scope: CoroutineScope,
     private val clientLabel: String,
     private val clientVersion: String,
+    icon: String? = null,
 ) {
     private val _label = MutableStateFlow(label)
     /** The name the person gave this server. */
     val label: StateFlow<String> = _label.asStateFlow()
 
-    /** Takes a new name without reconnecting, which would drop every terminal and its scrollback. */
-    fun rename(label: String) {
+    private val _icon = MutableStateFlow(icon)
+    /** The name of the picture the person gave this server, or null when they chose none. */
+    val icon: StateFlow<String?> = _icon.asStateFlow()
+
+    /** Takes a new name and icon without reconnecting, which would drop every terminal and its scrollback. */
+    fun rename(label: String, icon: String? = _icon.value) {
         _label.value = label
+        _icon.value = icon
     }
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Connecting)
@@ -145,6 +155,43 @@ class ServerConnection(
      */
     @Volatile var performer: ((sessionId: String?, command: ClientCommand) -> Boolean)? = null
 
+    /**
+     * The question a Rex action is waiting on an answer to, or null. One at a time, as an action
+     * asks one at a time; a second that arrives while one is open is told Compy can't show it.
+     */
+    private val _prompt = MutableStateFlow<ClientPrompt?>(null)
+    val prompt: StateFlow<ClientPrompt?> = _prompt.asStateFlow()
+
+    /**
+     * Windows whose panes raise no alert, notification or bell, until the app is closed. What
+     * they do still shows in the sidebar, the Activity view and the agent board.
+     */
+    private val _mutedWindows = MutableStateFlow<Set<String>>(emptySet())
+    val mutedWindows: StateFlow<Set<String>> = _mutedWindows.asStateFlow()
+
+    /** Mutes a window, or lets it speak again, and returns whether it is muted now. */
+    fun toggleMuted(windowId: String): Boolean {
+        _mutedWindows.update { if (windowId in it) it - windowId else it + windowId }
+        return windowId in _mutedWindows.value
+    }
+
+    /** Whether the window a block is in was muted. A block in no window is never muted. */
+    fun isMuted(blockId: String): Boolean {
+        val muted = _mutedWindows.value
+        if (muted.isEmpty()) return false
+        return _views.value.values.any { view -> view.windowOf(blockId)?.id in muted }
+    }
+
+    /** The ports of this server's side that are forwarded to this phone. */
+    val forwards = PortForwards(http, config.base, clientVersion, scope)
+
+    /** The TCP ports the programs in a terminal listen on, such as a development server's. */
+    suspend fun listeningPorts(sessionId: String, blockId: String): ListeningPorts {
+        val c = control ?: throw RexError("disconnected", "Not connected to ${_label.value}", 0)
+        ensureAttached(sessionId)
+        return parsePorts(c.call("com.superlogical.terminal.ports", ids(sessionId, blockId)))
+    }
+
     /** Blocks that just rang the terminal bell. */
     private val _bells = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val bells: SharedFlow<String> = _bells.asSharedFlow()
@@ -197,6 +244,7 @@ class ServerConnection(
         val c = control
         control = null
         attempt = null
+        _prompt.value = null
         releaseIdleTerminals()
         terminals.values.forEach { it.pause() }
         c?.abandon()
@@ -227,6 +275,7 @@ class ServerConnection(
     /** Ends the client on the server and forgets all local state. */
     fun shutdown() {
         wanted = false
+        forwards.closeAll()
         connectJob?.cancel()
         learnJob?.cancel()
         viewFetches.values.forEach { it.cancel() }
@@ -249,7 +298,7 @@ class ServerConnection(
         // The close callback needs the connection it belongs to, which doesn't exist yet.
         val self = arrayOfNulls<RexControl>(1)
         val c = RexControl(
-            http, config.url, clientLabel, clientVersion,
+            http, config.base, clientLabel, clientVersion,
             onEvent = ::handleEvent,
             onClosed = { reason, code -> self[0]?.let { handleClosed(it, reason, code) } },
         )
@@ -311,6 +360,8 @@ class ServerConnection(
         if (from !== attempt) return
         attempt = null
         control = null
+        // A question belongs to the connection it came over, and its answer could go nowhere now.
+        _prompt.value = null
         if (!wanted) return
         _state.value = ConnectionState.Offline(reason)
         val wait = minOf(30_000L, 1_000L shl minOf(retries, 5))
@@ -340,6 +391,8 @@ class ServerConnection(
         _views.update { it.filterKeys(keep::contains) }
         _detached.update { it.filterKeys(keep::contains) }
         for (session in sessions) refreshView(session.id)
+        // For a keyboard, which acts on the bindings without waiting for a palette to ask.
+        scope.launch { runCatching { keymap() } }
     }
 
     private var learnJob: Job? = null
@@ -454,7 +507,7 @@ class ServerConnection(
             setStatus(blockId, status)
             if (!announce || status == null || previous?.state == status.state) return
             if (status.isDone || status.isBlocked || status.isError) markAttention(blockId)
-            if (status.isBlocked) {
+            if (status.isBlocked && !isMuted(blockId)) {
                 _alerts.tryEmit(Alert(config.id, sessionId, blockId, "${status.app ?: "A program"} ${status.blockedReason}"))
             }
         } catch (_: Exception) {
@@ -531,10 +584,24 @@ class ServerConnection(
                 val sessions = parseSessions(result?.get("sessions"))
                 if (sessions.isNotEmpty()) _sessions.value = sessions
             }
+            // The config was read again, or another client's bindings changed what a key does.
+            "keymap_changed" -> scope.launch { runCatching { keymap() } }
             "client_perform_requested" -> handlePerform(payload ?: return)
             // Compy never lists other servers with an action, so this shouldn't arrive, but the
             // action would wait for an answer if it did.
             "client_call_requested" -> reply(payload?.get("call_id").str() ?: return, "not_supported", "Compy can't call other servers")
+            "client_prompt_requested" -> {
+                val callId = payload?.get("call_id").str() ?: return
+                val asked = payload?.get("prompt").obj()?.let { ClientPrompts.parse(callId, it) }
+                // Held until someone answers here or on another device, so a phone in a pocket
+                // shows the question when it is next looked at.
+                if (asked == null || !_prompt.compareAndSet(null, asked)) reply(callId, "not_supported", "Compy can't show this prompt")
+            }
+            // Answered on another device, cancelled or timed out: whichever, it is over.
+            "client_prompt_ended" -> {
+                val callId = payload?.get("call_id").str() ?: return
+                _prompt.update { if (it?.callId == callId) null else it }
+            }
             "session_event" -> {
                 val sessionId = payload?.get("session_id").str() ?: return
                 val event = payload?.get("event").obj() ?: return
@@ -571,6 +638,20 @@ class ServerConnection(
                 }
             }
         }
+    }
+
+    /** Sends what the person did with a question back to the action that asked it, and closes it here. */
+    fun answerPrompt(asked: ClientPrompt, answer: PromptAnswer) {
+        // Only while it is still the open one. A question that already ended has nothing waiting
+        // for an answer, and its id may since have been given to another.
+        if (!_prompt.compareAndSet(asked, null)) return
+        control?.fire(
+            "client.reply",
+            buildJsonObject {
+                put("call_id", asked.callId)
+                put("result", answer.toJson())
+            },
+        )
     }
 
     private fun reply(callId: String, code: String?, message: String?) {
@@ -632,7 +713,7 @@ class ServerConnection(
             "process_changed" -> setProgram(block, fields?.get("foreground").obj())
             "bell" -> {
                 markAttention(block)
-                _bells.tryEmit(block)
+                if (!isMuted(block)) _bells.tryEmit(block)
             }
             "pwd_changed" -> setFolder(block, fields?.get("pwd").str())
             "progress_report" -> {
@@ -648,7 +729,7 @@ class ServerConnection(
             "desktop_notification" -> {
                 markAttention(block)
                 val text = fields?.get("body").str() ?: fields?.get("title").str()
-                if (!text.isNullOrBlank()) _alerts.tryEmit(Alert(config.id, sessionId, block, text))
+                if (!text.isNullOrBlank() && !isMuted(block)) _alerts.tryEmit(Alert(config.id, sessionId, block, text))
             }
             "clipboard_written" -> {
                 val text = fields?.get("text").str()
@@ -733,7 +814,7 @@ class ServerConnection(
     fun terminal(sessionId: String, blockId: String): TerminalSession =
         terminals.computeIfAbsent(blockId) {
             TerminalSession(
-                sessionId, blockId, http, config.url, scope,
+                sessionId, blockId, http, config.base, scope,
                 requestTicket = {
                     ensureAttached(sessionId)
                     val result = control?.call(
@@ -870,8 +951,16 @@ class ServerConnection(
 
     // Input. These go out in order without waiting, so typing stays in order.
 
-    fun sendKey(sessionId: String, blockId: String, key: RexKey) {
-        fire("client.key", ids(sessionId, blockId) { put("key", key.toJson()) })
+    /**
+     * Sends a key to a block. [prefix] is the keys pressed before it in a sequence the config
+     * binds to a Lua function, as the config spells them, which is how the server knows which
+     * function the key completes.
+     */
+    fun sendKey(sessionId: String, blockId: String, key: RexKey, prefix: List<String> = emptyList()) {
+        fire("client.key", ids(sessionId, blockId) {
+            put("key", key.toJson())
+            if (prefix.isNotEmpty()) put("prefix", buildJsonArray { prefix.forEach { add(JsonPrimitive(it)) } })
+        })
     }
 
     fun paste(sessionId: String, blockId: String, text: String) {
@@ -1236,7 +1325,26 @@ class ServerConnection(
         })
     }
 
-    suspend fun keymap(): RexKeymap = parseKeymap(control?.call("client.keymap"))
+    private val _keys = MutableStateFlow<RexKeymap?>(null)
+
+    /** What this server's keys do, as last read: its config's bindings over Compy's own. Null until read. */
+    val keys: StateFlow<RexKeymap?> = _keys.asStateFlow()
+
+    /**
+     * Reads what each key does. Compy's own shortcuts go along as the lowest layer, so the
+     * person's config can change or remove them like any other binding. A server too old to
+     * take a layer is asked again without one.
+     */
+    suspend fun keymap(): RexKeymap {
+        val c = control
+        val reply = try {
+            c?.call("client.keymap", COMPY_KEYS)
+        } catch (e: RexError) {
+            if (e.code == "disconnected") throw e
+            c?.call("client.keymap")
+        }
+        return parseKeymap(reply).also { _keys.value = it }
+    }
 
     fun runAction(
         sessionId: String,
@@ -1361,7 +1469,7 @@ class ServerConnection(
                 } catch (e: RexError) {
                     throw RexError(e.code, uploadRefusal(e), e.status)
                 }
-                val stream = UploadStream(http, config.url, ticket)
+                val stream = UploadStream(http, config.base, ticket)
                 streams += stream
                 stream.send(file) { n ->
                     sent += n
@@ -1385,7 +1493,16 @@ class ServerConnection(
      */
     suspend fun download(sessionId: String, blockId: String, path: String): Download {
         if (control == null) throw RexError("disconnected", "Not connected to ${_label.value}", 0)
-        return downloadFile(http, config.url, clientVersion, sessionId, blockId, path)
+        return downloadFile(http, config.base, clientVersion, sessionId, blockId, path)
+    }
+
+    /**
+     * Brings a file or a whole folder from the machine a terminal runs on and writes it to [sink]
+     * as it arrives, whatever its size. Throws [RexError] with a message meant for people.
+     */
+    suspend fun fetch(sessionId: String, blockId: String, path: String, sink: FetchSink, onProgress: (FetchProgress) -> Unit): Fetched {
+        if (control == null) throw RexError("disconnected", "Not connected to ${_label.value}", 0)
+        return fetchPath(http, config.base, clientVersion, sessionId, blockId, path, sink, onProgress)
     }
 
     private fun uploadRefusal(e: RexError): String = when (e.code) {
@@ -1425,5 +1542,6 @@ class ServerConnection(
         private const val MAX_IMAGE_BASE64 = 32 * 1024 * 1024
         private const val UPLOAD_FINISH_MS = 60_000L
         private const val UPLOAD_API_REVISION = 11
+
     }
 }

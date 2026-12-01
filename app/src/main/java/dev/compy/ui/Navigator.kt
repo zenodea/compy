@@ -343,3 +343,104 @@ fun WindowPicker(view: SessionView, blockId: String, titles: Map<String, String>
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
     )
 }
+
+/**
+ * The ports of a pane's host that can be reached from this phone. Lists what the focused
+ * terminal's programs listen on; a port, `host:port` or a link can be typed instead. A tap
+ * forwards one and opens it in a browser. Under them are the forwards already open, each with a
+ * way to close it. Closing the sheet leaves them running.
+ */
+@Composable
+fun ForwardPorts(controller: WorkspaceController, onClose: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val connection = controller.connection
+    var query by remember { mutableStateOf("") }
+    var listening by remember { mutableStateOf<dev.compy.rex.ListeningPorts?>(null) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    val open by connection.forwards.open.collectAsStateWithLifecycle()
+    val settings by controller.app.settings.collectAsStateWithLifecycle()
+    val block = controller.focusedBlockId
+    LaunchedEffect(block) {
+        if (block == null) return@LaunchedEffect
+        try {
+            listening = connection.listeningPorts(controller.sessionId, block)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = "Couldn't list this pane's ports. Type one above."
+        }
+    }
+    val typed = dev.compy.rex.ForwardTarget.parse(query.trim())
+    fun go(target: dev.compy.rex.ForwardTarget) {
+        onClose()
+        controller.forward(target, open = true)
+    }
+    val shown = listening?.ports.orEmpty().filter { p ->
+        query.isBlank() || p.port.toString().contains(query.trim()) || p.address.contains(query.trim(), true) || p.program.contains(query.trim(), true)
+    }
+    SearchSheet("A port, host:port, or a link", query, { query = it }, onGo = { typed?.let(::go) ?: shown.singleOrNull()?.let { go(it.target) } }, onClose = onClose) {
+        LazyColumn(Modifier.heightIn(max = 480.dp), contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp)) {
+            if (typed != null) {
+                item(key = "typed") {
+                    PlaceRow(Place("typed", "", "Forward ${typed.label}", "Opens it in a browser on this phone") { go(typed) }, Modifier.animateItem())
+                }
+            }
+            if (shown.isNotEmpty()) {
+                item(key = "listening-title") { SectionTitle("Listening in this pane", Modifier.animateItem()) }
+                items(shown, key = { "port-${it.address}-${it.port}" }) { p ->
+                    PlaceRow(Place("", "", "${p.port}" + if (p.program.isNotEmpty()) "  ${p.program}" else "", p.address) { go(p.target) }, Modifier.animateItem())
+                }
+            }
+            (listening?.note ?: failed)?.let { note ->
+                item(key = "note") {
+                    Text(note, Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                }
+            }
+            if (listening != null && listening?.ports.orEmpty().isEmpty() && typed == null) {
+                item(key = "none") {
+                    Text(
+                        "Nothing in this pane is listening on a port. Type one above.",
+                        Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (open.isNotEmpty()) {
+                item(key = "open-title") { SectionTitle("Forwarded to this phone", Modifier.animateItem()) }
+                items(open, key = { "open-${it.localPort}" }) { forward ->
+                    Row(
+                        Modifier
+                            .animateItem()
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                onClose()
+                                controller.openForward(forward)
+                            }
+                            .padding(start = 16.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                            Text(forward.target.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("127.0.0.1:${forward.localPort} here", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                        }
+                        // Ends the forward, not the program it leads to.
+                        TextButton(onClick = { connection.forwards.close(forward) }) { Text("Close") }
+                    }
+                }
+                if (!settings.backgroundAlerts) {
+                    item(key = "background") {
+                        Text(
+                            "With background alerts off, Android may pause Compy while the browser is in front, and the page stops loading. Turn them on in Settings to keep forwards working.",
+                            Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

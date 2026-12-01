@@ -67,7 +67,12 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import dev.compy.AppState
 import dev.compy.BuildConfig
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.text.style.TextOverflow
 import dev.compy.rex.RexControl
+import dev.compy.rex.SshAddress
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.Executors
@@ -77,6 +82,11 @@ import java.util.concurrent.TimeUnit
 internal fun normalizeServerUrl(input: String, allowCleartext: Boolean): Result<String> {
     val trimmed = input.trim().trimEnd('/')
     if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("Enter the server's address"))
+    if (SshAddress.looksLikeSsh(trimmed)) {
+        // Not trimmed of a slash: after the host, what follows is the path of the server's socket.
+        return SshAddress.parse(input.trim())?.let { Result.success(it.url) }
+            ?: Result.failure(IllegalArgumentException("An SSH address reads user@host, or ssh://user@host:port"))
+    }
     val typed = if ("://" in trimmed) trimmed else "https://$trimmed"
     val scheme = typed.substringBefore("://").lowercase()
     val rest = typed.substringAfter("://")
@@ -91,11 +101,13 @@ internal fun normalizeServerUrl(input: String, allowCleartext: Boolean): Result<
     }
 }
 
-internal fun defaultLabel(url: String): String =
-    url.substringAfter("://").substringBefore('/').substringBefore(':').let { host ->
-        // An IP address is more recognizable whole; a host name reads better as its first part.
-        if (host.firstOrNull()?.isDigit() == true) host else host.substringBefore('.')
-    }.ifEmpty { "Rex" }
+internal fun defaultLabel(url: String): String {
+    // After any user name, and for an IPv6 address what is between its brackets.
+    val authority = url.substringAfter("://").substringBefore('/').substringAfter('@')
+    val host = if (authority.startsWith("[")) authority.substringAfter('[').substringBefore(']') else authority.substringBefore(':')
+    // An IP address is more recognizable whole; a host name reads better as its first part.
+    return (if (host.firstOrNull()?.isDigit() == true || ':' in host) host else host.substringBefore('.')).ifEmpty { "Rex" }
+}
 
 internal fun isVpnOn(context: Context): Boolean {
     val cm = context.getSystemService(ConnectivityManager::class.java)
@@ -129,6 +141,13 @@ fun AddServerScreen(app: AppState, canGoBack: Boolean, onDone: () -> Unit) {
             return
         }
         error = null
+        if (SshAddress.isSsh(url)) {
+            // Added untried: trusting the host's key and giving it Compy's are done from the
+            // sidebar, where the server says which of them it is waiting for.
+            app.addServer(label.ifBlank { defaultLabel(url) }, url)
+            onDone()
+            return
+        }
         testing = true
         scope.launch {
             val result = testServer(url)
@@ -205,7 +224,7 @@ fun AddServerScreen(app: AppState, canGoBack: Boolean, onDone: () -> Unit) {
             address, { address = it },
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Address") },
-            placeholder = { Text("rex.your-tailnet.ts.net") },
+            placeholder = { Text("rex.your-tailnet.ts.net, or user@host for SSH") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
         )
@@ -215,6 +234,7 @@ fun AddServerScreen(app: AppState, canGoBack: Boolean, onDone: () -> Unit) {
             label = { Text("Name (optional)") },
             singleLine = true,
         )
+        if (SshAddress.looksLikeSsh(address.trim())) SshKeyCard(app)
         error?.let { Text(it, color = scheme.error, style = MaterialTheme.typography.bodyMedium) }
         FilledTonalButton(onClick = { connect(address) }, enabled = !testing && address.isNotBlank(), modifier = Modifier.fillMaxWidth().height(48.dp)) {
             if (testing) {
@@ -224,6 +244,46 @@ fun AddServerScreen(app: AppState, canGoBack: Boolean, onDone: () -> Unit) {
                 Text("Connect")
             }
         }
+    }
+}
+
+/**
+ * What an SSH host needs before Compy can sign in: Compy's public key in the account's
+ * `authorized_keys`. Shows the key and copies it, to paste into a terminal on the host.
+ */
+@Composable
+internal fun SshKeyCard(app: AppState) {
+    val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    // Made on first use, which takes a moment, so not while the screen is being drawn.
+    val line by produceState<String?>(null) { value = withContext(Dispatchers.IO) { runCatching { app.sshKeys.pair().publicLine }.getOrNull() } }
+    var copied by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(scheme.surfaceContainerHigh).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Over SSH, Compy signs in with its own key. On the host, add this line to ~/.ssh/authorized_keys:", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            line ?: "Making a key…",
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+            color = scheme.onSurfaceVariant,
+            maxLines = 3,
+            overflow = TextOverflow.MiddleEllipsis,
+        )
+        TextButton(
+            enabled = line != null,
+            onClick = {
+                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Compy SSH key", line))
+                copied = true
+            },
+        ) { Text(if (copied) "Copied" else "Copy key") }
+        Text(
+            "The host needs Rex installed and an SSH server that allows forwarding to Unix sockets, which OpenSSH does unless it was turned off.",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
     }
 }
 

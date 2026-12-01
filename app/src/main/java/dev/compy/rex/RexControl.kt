@@ -164,8 +164,11 @@ class RexControl(
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            val reason = when (response?.code) {
-                403 -> "This server doesn't allow your account"
+            // What went wrong with an SSH tunnel says so itself, in words meant to be shown.
+            val ssh = generateSequence(t) { it.cause }.take(6).plus(t.suppressed).firstNotNullOfOrNull { it as? SshProblem }
+            val reason = when {
+                ssh != null -> ssh.message ?: "SSH failed"
+                response?.code == 403 -> "This server doesn't allow your account"
                 else -> if (t is java.io.IOException) "Can't reach this server" else t.message ?: "Connection failed"
             }
             finish(reason, response?.code ?: 1006)
@@ -182,8 +185,12 @@ class RexControl(
 
     companion object {
         const val SUBPROTOCOL = "rex.control.v1"
-        /** The newest revision Compy's main connection speaks. Reading a file asks for a later one, on a connection of its own. */
-        const val API_REVISION = 11
+        /**
+         * The newest revision Compy's main connection speaks. From 17 the server sends the
+         * questions its actions ask (`client_prompt_requested`). Everything else Compy reads has
+         * the same shape as at 11, which was compared message by message against a live server.
+         */
+        const val API_REVISION = 17
         /** Older servers lack things Compy relies on, so they get a warning. */
         const val MIN_API_REVISION = 10
         private const val CONNECT_TIMEOUT_MS = 15_000L

@@ -13,6 +13,10 @@ class ClientActionsTest {
 
     @Test fun readsTabActions() {
         assertEquals(ClientCommand.NewTab, ClientActions.parse("client.tab.new", null))
+        assertEquals(ClientCommand.MuteTab, ClientActions.parse("client.tab.mute", null))
+        assertEquals(ClientCommand.ForwardPort, ClientActions.parse("client.host.forward_port", null))
+        assertEquals(ClientCommand.CopyMode("enter", null), ClientActions.parse("pane.copy_mode.enter", null))
+        assertEquals(ClientCommand.CopyMode("move", args("motion" to "word_forward")), ClientActions.parse("pane.copy_mode.move", args("motion" to "word_forward")))
         assertEquals(ClientCommand.StepTab(-1), ClientActions.parse("client.tab.previous", null))
         assertEquals(ClientCommand.MoveTab(false), ClientActions.parse("client.tab.move", args("offset" to -1)))
     }
@@ -44,7 +48,6 @@ class ClientActionsTest {
     @Test fun refusesWhatCompyCannotDo() {
         assertNull(ClientActions.parse("client.window.new", null))
         assertNull(ClientActions.parse("client.update.check", null))
-        assertNull(ClientActions.parse("pane.copy_mode.enter", null))
     }
 
     @Test fun namesKeysAsRexConfigsDo() {

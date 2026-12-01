@@ -26,4 +26,18 @@ class BoxDrawingTest {
         assertFalse(0b101010 in all)
         assertTrue(all.all { it in 1..62 })
     }
+
+    @Test fun drawsEveryPowerlineSeparatorItself() {
+        (0xE0B0..0xE0BF).forEach { assertTrue(Integer.toHexString(it), BoxDrawing.handles(it)) }
+        assertFalse(BoxDrawing.handles(0xE0AF))
+        assertFalse(BoxDrawing.handles(0xE0C0))
+    }
+
+    @Test fun fillsTheSolidSeparatorsAndDrawsTheOthersAsLines() {
+        val path = android.graphics.Path()
+        // Each solid shape is followed by the line of the same shape.
+        (0xE0B0..0xE0BF).forEach { cp ->
+            assertEquals(Integer.toHexString(cp), cp % 2 == 0, BoxDrawing.powerlineShape(path, cp, 0f, 0f, 8f, 16f))
+        }
+    }
 }

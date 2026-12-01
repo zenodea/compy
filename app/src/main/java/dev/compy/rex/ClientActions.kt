@@ -35,6 +35,8 @@ sealed interface ClientCommand {
     /** [index] counts from 0. */
     data class GoToTab(val index: Int) : ClientCommand
     data class MoveTab(val forward: Boolean) : ClientCommand
+    /** Mutes the tab on screen, or lets it speak again. */
+    data object MuteTab : ClientCommand
 
     // Panes.
     data object ZoomPane : ClientCommand
@@ -56,6 +58,15 @@ sealed interface ClientCommand {
     /** [index] counts from 0, and null asks which tab. */
     data class MovePaneToTab(val index: Int?) : ClientCommand
     data class SendKey(val key: RexKey) : ClientCommand
+    /** Moves the border on the pane's [side] by [amount] cells: towards right or down grows the pane before the border. */
+    data class ResizePane(val side: Side, val amount: Int) : ClientCommand
+    /** Gives every pane of the window the same share of it. */
+    data object BalancePanes : ClientCommand
+    /** Enters a key mode, in which only that mode's keys do anything. */
+    data class EnterMode(val name: String) : ClientCommand
+    data object ExitMode : ClientCommand
+    /** One of the `pane.copy_mode.` actions, named by what follows that, with what it was given. */
+    data class CopyMode(val action: String, val args: JsonObject?) : ClientCommand
 
     // The terminal with the keyboard.
     data object Find : ClientCommand
@@ -69,6 +80,8 @@ sealed interface ClientCommand {
     data object Palette : ClientCommand
     data object Overview : ClientCommand
     data object GoToAnything : ClientCommand
+    /** Asks which port of the host to forward to this phone. */
+    data object ForwardPort : ClientCommand
     data object GoToDirectory : ClientCommand
     data object InsertPath : ClientCommand
     data object Sidebar : ClientCommand
@@ -100,6 +113,7 @@ object ClientActions {
             "client.tab.close", "session.close_window" -> ClientCommand.CloseTab
             "client.tab.close_others" -> ClientCommand.CloseOtherTabs
             "client.tab.rename" -> ClientCommand.RenameTab
+            "client.tab.mute" -> ClientCommand.MuteTab
             "client.tab.next", "session.focus_next_window" -> ClientCommand.StepTab(1)
             "client.tab.previous", "session.focus_previous_window" -> ClientCommand.StepTab(-1)
             "client.tab.goto" -> args?.get("index").int()?.let { ClientCommand.GoToTab(it - 1) }
@@ -121,6 +135,9 @@ object ClientActions {
             "client.board.toggle" -> ClientCommand.Board
             "client.settings", "client.theme.change", "client.shortcuts.edit" -> ClientCommand.Settings
             "client.host.add" -> ClientCommand.AddHost
+            "client.mode.enter" -> args?.get("name").str()?.takeIf { it.isNotEmpty() }?.let { ClientCommand.EnterMode(it) }
+            "client.mode.exit" -> ClientCommand.ExitMode
+            "client.host.forward_port" -> ClientCommand.ForwardPort
             "client.config.reload" -> ClientCommand.ReloadConfig
             "client.version.copy" -> ClientCommand.CopyVersion
             "client.notice.dismiss" -> ClientCommand.Done
@@ -153,6 +170,8 @@ object ClientActions {
             name == "focus" -> Side.named(direction)?.let { ClientCommand.FocusPane(it) }
             name.startsWith("move.") -> side("move.")?.let { ClientCommand.MovePane(it) }
             name == "move" -> Side.named(direction)?.let { ClientCommand.MovePane(it) }
+            name == "resize" -> Side.named(direction)?.let { ClientCommand.ResizePane(it, args?.get("amount").int() ?: 3) }
+            name == "balance" -> ClientCommand.BalancePanes
             name == "focus_next" -> ClientCommand.StepPane(1)
             name == "focus_previous" -> ClientCommand.StepPane(-1)
             name == "zoom" -> ClientCommand.ZoomPane
@@ -165,6 +184,7 @@ object ClientActions {
             name == "minimize_all_floating" -> ClientCommand.MinimizeFloatingPanes
             name == "move_to_new_tab" -> ClientCommand.MovePaneToNewTab
             name == "move_to_tab" -> ClientCommand.MovePaneToTab(args?.get("index").int()?.let { it - 1 })
+            name.startsWith("copy_mode.") -> ClientCommand.CopyMode(name.removePrefix("copy_mode."), args)
             name == "go_to" -> ClientCommand.GoToAnything
             name == "go_to_directory" -> ClientCommand.GoToDirectory
             name == "insert_path" -> ClientCommand.InsertPath
@@ -201,7 +221,8 @@ object ClientActions {
             "down" -> "arrow_down"
             "left" -> "arrow_left"
             "right" -> "arrow_right"
-            else -> null
+            "home", "end", "page_up", "page_down", "insert", "delete" -> base
+            else -> base.takeIf { it.length in 2..3 && it[0] == 'f' && it.drop(1).toIntOrNull() in 1..12 }
         }
         if (named != null) return RexKey(named, RexKey.modsString(mods))
         if (base == "space") return RexKey.forChar(' '.code, mods)

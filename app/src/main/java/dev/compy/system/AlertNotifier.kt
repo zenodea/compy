@@ -100,7 +100,8 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
         val key = "${status.state}|${status.updatedAt}"
         if (seen.getString(block, null) == key) return
         seen.edit().putString(block, key).apply()
-        if (!shouldAlert(before, status, Instant.now()) || isOnScreen(connection, block)) return
+        // After it is recorded as seen, so unmuting a window doesn't bring up what it missed.
+        if (!shouldAlert(before, status, Instant.now()) || isOnScreen(connection, block) || connection.isMuted(block)) return
         post(connection, block, status)
     }
 

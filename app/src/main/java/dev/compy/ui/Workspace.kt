@@ -217,6 +217,8 @@ fun Workspace(
         connection.performer = performer
         onDispose { if (connection.performer === performer) connection.performer = null }
     }
+    // What the host's keys do, for a keyboard to act on, kept current as the host's config changes.
+    LaunchedEffect(connection, controller) { connection.keys.collect { map -> map?.let(controller::loadKeymap) } }
     val shownBlocks = window?.shownBlocks?.map { it.id }.orEmpty()
     val minimized = window?.minimizedLayers.orEmpty()
     val tray = remember { MutableTransitionState(minimized.isNotEmpty()) }
@@ -672,6 +674,7 @@ fun Workspace(
     when (val sheet = controller.sheet) {
         null -> Unit
         WorkspaceController.Sheet.GoTo -> GoToAnything(controller, onClose = { controller.sheet = null })
+        WorkspaceController.Sheet.Forward -> ForwardPorts(controller, onClose = { controller.sheet = null })
         is WorkspaceController.Sheet.Browse -> PathBrowser(controller, sheet.blockId, sheet.insert, onClose = { controller.sheet = null })
         is WorkspaceController.Sheet.MoveToWindow -> view?.let { shown ->
             WindowPicker(

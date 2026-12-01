@@ -227,6 +227,8 @@ internal fun parseDetachedBlocks(e: JsonElement?): List<BlockInfo> =
         val block = b.obj() ?: return@mapNotNull null
         // The docs say to treat a placement we don't recognize like detached.
         if (block["placement"].str() == "placed") return@mapNotNull null
+        // A tunnel is a port forward's plumbing, not a pane anyone left running.
+        if (block["creator_name"].str() == "com.superlogical.tunnel") return@mapNotNull null
         parseBlock(block)
     }
 
@@ -367,9 +369,18 @@ data class RexAction(
     val needsArguments: Boolean,
 )
 
-data class RexBinding(val keys: List<String>, val action: String, val args: JsonElement?)
+/** Keys bound to an action. [mode] is the key mode it belongs to, or null for one that applies everywhere. */
+data class RexBinding(val keys: List<String>, val action: String, val args: JsonElement?, val mode: String? = null)
 
-data class RexKeymap(val actions: List<RexAction>, val bindings: List<RexBinding>)
+/**
+ * What a server says its keys do. [bindings] are the ones that apply everywhere, which the
+ * command palette lists beside its actions; [keys] is every binding, those inside modes too,
+ * for a keyboard to act on.
+ */
+data class RexKeymap(val actions: List<RexAction>, val bindings: List<RexBinding>, val keys: List<RexBinding> = bindings) {
+    /** Whether an action is one the server's Lua runs, and so the server's to carry out whatever its name. */
+    fun isLua(action: String): Boolean = actions.any { it.name == action && !it.isBlockAction }
+}
 
 internal fun parseKeymap(e: JsonElement?): RexKeymap {
     val o = e.obj()
@@ -389,15 +400,15 @@ internal fun parseKeymap(e: JsonElement?): RexKeymap {
             needsArguments = action["args"].obj()?.get("required").arr()?.isNotEmpty() == true,
         )
     }
-    val bindings = o?.get("bindings").arr().orEmpty().mapNotNull { b ->
+    val keys = o?.get("bindings").arr().orEmpty().mapNotNull { b ->
         val binding = b.obj() ?: return@mapNotNull null
-        // A binding in a mode only applies inside that mode, so it isn't a general command.
-        if (binding["mode"].str() != null) return@mapNotNull null
         RexBinding(
             keys = binding["keys"].arr().orEmpty().mapNotNull { it.str() },
             action = binding["action"].str() ?: return@mapNotNull null,
             args = binding["args"]?.takeIf { it !is JsonNull },
+            mode = binding["mode"].str(),
         )
     }
-    return RexKeymap(actions, bindings)
+    // A binding in a mode only applies inside that mode, so it isn't a general command.
+    return RexKeymap(actions, keys.filter { it.mode == null }, keys)
 }
