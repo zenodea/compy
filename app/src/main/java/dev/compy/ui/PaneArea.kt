@@ -106,6 +106,7 @@ import dev.compy.rex.TerminalSession
 import dev.compy.rex.WindowView
 import dev.compy.term.TerminalLook
 import dev.compy.term.TerminalView
+import dev.compy.term.terminalThemeId
 import kotlin.math.roundToInt
 
 /** How panes are drawn: rounded with gaps, or packed edge to edge with thin lines like tmux. */
@@ -1173,7 +1174,8 @@ fun TerminalPane(
     val terminalLook = remember(settings) { settings.terminalLook() }
     // A pane that is still connecting shows the color its terminal will have, not black.
     val hostColors by controller.connection.hostTheme.collectAsStateWithLifecycle()
-    val emptyColor = (TerminalThemes.colors(settings.terminalTheme, scheme)?.background ?: hostColors?.background)
+    val systemDark by app.systemDark.collectAsStateWithLifecycle()
+    val emptyColor = (TerminalThemes.colors(settings, systemDark, scheme)?.background ?: hostColors?.background)
         ?.takeIf { it != 0 } ?: scheme.surfaceContainerLow.toArgb()
     val fontSize = settings.paneFontSizes[blockId] ?: settings.fontSizeSp
     var scrolledUp by remember(blockId) { mutableStateOf(false) }
@@ -1344,6 +1346,7 @@ internal fun dev.compy.data.Settings.terminalLook() = TerminalLook(
     letterSpacing = letterSpacing,
     cursorStyle = cursorStyle,
     cursorBlink = cursorBlink,
+    cursorBlinkMs = cursorBlinkMs,
     cursorWidth = cursorWidth,
     ligatures = ligatures,
     improveContrast = improveContrast,
@@ -1356,8 +1359,10 @@ private fun TerminalTheme(app: AppState, session: TerminalSession) {
     val settings by app.settings.collectAsStateWithLifecycle()
     val scheme = MaterialTheme.colorScheme
     // Only the Material You theme depends on the app's colors, which change during a fade.
-    val themeKey: Any = if (settings.terminalTheme == "material") scheme else settings.terminalTheme
-    val colors = remember(settings.terminalTheme, themeKey) { TerminalThemes.colors(settings.terminalTheme, scheme) }
+    val systemDark by app.systemDark.collectAsStateWithLifecycle()
+    val id = settings.terminalThemeId(systemDark)
+    val themeKey: Any = if (id == "material") scheme else id
+    val colors = remember(themeKey, settings.importedThemes) { TerminalThemes.colors(settings, systemDark, scheme) }
     LaunchedEffect(session, colors) { session.setLocalTheme(colors) }
 }
 

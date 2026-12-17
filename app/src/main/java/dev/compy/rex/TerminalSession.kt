@@ -23,6 +23,8 @@ interface TerminalSource {
     val terminal: GhosttyTerminal?
     fun addListener(l: TerminalSession.Listener)
     fun removeListener(l: TerminalSession.Listener)
+    /** The colors this terminal was given, for the ones the engine doesn't keep: selection and cursor text. */
+    val themeColors: TerminalColors? get() = null
 }
 
 /** A terminal read back from a saved pane. It has no server behind it and never changes by itself. */
@@ -159,6 +161,8 @@ class TerminalSession(
         socket = null
         if (state != State.Closed) state = State.Reconnecting
     }
+
+    override val themeColors: TerminalColors? get() = localTheme ?: theme ?: hostFallback()
 
     /** Applies the colors chosen in Compy, or null to follow what the server says. */
     fun setLocalTheme(colors: TerminalColors?) {
@@ -410,14 +414,21 @@ data class TerminalColors(
     val palette: IntArray?,
     /** "light" or "dark" when the host says; otherwise worked out from the background. */
     val scheme: String? = null,
+    /** Selected text's background and color; 0 swaps the text's own colors instead. */
+    val selectionBackground: Int = 0,
+    val selectionForeground: Int = 0,
+    /** The character under a block cursor; 0 uses the background. */
+    val cursorText: Int = 0,
 ) {
     // Arrays compare by identity, which would make every theme a terminal reports look new.
     override fun equals(other: Any?): Boolean = this === other || other is TerminalColors &&
         foreground == other.foreground && background == other.background && cursor == other.cursor &&
-        scheme == other.scheme && palette.contentEquals(other.palette)
+        scheme == other.scheme && palette.contentEquals(other.palette) && selectionBackground == other.selectionBackground &&
+        selectionForeground == other.selectionForeground && cursorText == other.cursorText
 
     override fun hashCode(): Int =
-        31 * (31 * (31 * (31 * foreground + background) + cursor) + palette.contentHashCode()) + scheme.hashCode()
+        31 * (31 * (31 * (31 * (31 * (31 * (31 * foreground + background) + cursor) + palette.contentHashCode()) + scheme.hashCode()) +
+            selectionBackground) + selectionForeground) + cursorText
 
     companion object {
         private fun hex(s: String?): Int {

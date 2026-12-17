@@ -236,6 +236,19 @@ JNIEXPORT void JNICALL Java_dev_compy_term_GhosttyTerminal_nativeSetColors(
   }
 }
 
+// The cursor's shape and blink for as long as no program asks for others, and again after one
+// resets them. A shape or blink a program chose is left as it is.
+JNIEXPORT void JNICALL Java_dev_compy_term_GhosttyTerminal_nativeSetCursorDefaults(
+    JNIEnv* env, jclass cls, jlong handle, jint style, jboolean blink) {
+  Term* h = (Term*)(intptr_t)handle;
+  GhosttyTerminalCursorStyle s = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK;
+  if (style == 0) s = GHOSTTY_TERMINAL_CURSOR_STYLE_BAR;
+  else if (style == 2) s = GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE;
+  bool b = blink;
+  ghostty_terminal_set(h->term, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &s);
+  ghostty_terminal_set(h->term, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &b);
+}
+
 // Fills the frame arrays. Returns false when nothing changed since the last call.
 // cells holds CELL_INTS ints per cell: codepoint (or -(index+1) into extras), fg, bg, flags, and
 // the underline's own colour. A colour of 0 means "use the terminal default", and for the

@@ -82,6 +82,7 @@ import dev.compy.data.DefaultKeyBar
 import dev.compy.data.KeyDef
 import dev.compy.data.Settings
 import dev.compy.term.TerminalFonts
+import dev.compy.term.Themes
 import dev.compy.term.TerminalView
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -248,7 +249,6 @@ private fun AppIconPicker() {
 private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> Unit) {
     val settings by app.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var themeMenu by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
     val update: ((Settings) -> Settings) -> Unit = { app.updateSettings(it) }
     // Counts returns to this screen, so what Android allows is read again after a trip to its settings.
@@ -329,25 +329,16 @@ private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> 
             }
             item {
                 Group("Terminal") {
-                    Box {
-                        Row2(
-                            "Colors",
-                            TerminalThemes.options.firstOrNull { it.id == settings.terminalTheme }?.name.orEmpty(),
-                            onClick = { themeMenu = true },
-                        )
-                        DropdownMenu(themeMenu, onDismissRequest = { themeMenu = false }) {
-                            TerminalThemes.options.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(option.name) },
-                                    leadingIcon = { RadioButton(settings.terminalTheme == option.id, null) },
-                                    onClick = {
-                                        themeMenu = false
-                                        update { it.copy(terminalTheme = option.id) }
-                                    },
-                                )
-                            }
-                        }
-                    }
+                    Row2(
+                        "Theme",
+                        if (settings.terminalThemeFollowsSystem) {
+                            "${Themes.name(settings.terminalTheme, settings.importedThemes)} when dark, " +
+                                "${Themes.name(settings.terminalThemeLight, settings.importedThemes)} when light"
+                        } else {
+                            Themes.name(settings.terminalTheme, settings.importedThemes)
+                        },
+                        onClick = { ThemePicker.show() },
+                    )
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                         // Saved on release. Saving every step rewrote the settings file dozens of
                         // times a second, and the thumb trailed the finger while it waited.
@@ -396,15 +387,36 @@ private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> 
                         Modifier.padding(start = 16.dp, top = 14.dp),
                         style = MaterialTheme.typography.bodyLarge,
                     )
+                    Text(
+                        "Until a program asks for another, as editors do",
+                        Modifier.padding(start = 16.dp, top = 2.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Segments(
-                        listOf("program" to "Auto", "block" to "Block", "bar" to "Bar", "underline" to "Line"),
-                        settings.cursorStyle,
+                        listOf("block" to "Block", "bar" to "Bar", "underline" to "Line"),
+                        // Older builds saved "program", which was a block until a program asked.
+                        settings.cursorStyle.takeIf { it != "program" } ?: "block",
                     ) { style -> update { it.copy(cursorStyle = style) } }
                     SliderRow("Bar and line thickness", settings.cursorWidth, 1f..4f, steps = 5, format = { "%.1f".format(it) }) { v ->
                         update { it.copy(cursorWidth = v) }
                     }
-                    SwitchRow("Blinking cursor", "Blink when the program asks for a blinking cursor", settings.cursorBlink) { on ->
+                    SwitchRow(
+                        "Blinking cursor",
+                        if (settings.cursorBlink) "Unless a program asks for a steady one" else "Never blinks, whatever a program asks",
+                        settings.cursorBlink,
+                    ) { on ->
                         update { it.copy(cursorBlink = on) }
+                    }
+                    AnimatedVisibility(
+                        settings.cursorBlink,
+                        enter = expandVertically(motion()) + fadeIn(motion(MOTION_SHORT)),
+                        exit = shrinkVertically(motion()) + fadeOut(motion(MOTION_SHORT)),
+                    ) {
+                        Segments(
+                            listOf("800" to "Slow", "530" to "Normal", "300" to "Fast"),
+                            settings.cursorBlinkMs.toString(),
+                        ) { ms -> update { it.copy(cursorBlinkMs = ms.toInt()) } }
                     }
                     SwitchRow("Tap to move the cursor", "On the line you are typing, while the keyboard is open", settings.tapMovesCursor) { on ->
                         update { it.copy(tapMovesCursor = on) }

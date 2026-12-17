@@ -24,6 +24,7 @@ import dev.compy.system.WatchService
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.TerminalColors
 import dev.compy.term.TerminalFonts
+import dev.compy.term.terminalThemeId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -113,16 +114,22 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
     private val _detachedRequest = MutableStateFlow<String?>(null)
     val detachedRequest: StateFlow<String?> = _detachedRequest.asStateFlow()
 
+    /** Whether the phone is in dark mode, which picks the terminal theme when there is one for each. */
+    val systemDark: StateFlow<Boolean> = dev.compy.term.systemDarkMode(context)
+
     /** Colors for the app's own interface, or null to use wallpaper colors. */
-    val appColors: StateFlow<TerminalColors?> = combine(settings, selection, hostThemeRevision) { s, sel, _ ->
+    val appColors: StateFlow<TerminalColors?> = combine(settings, selection, hostThemeRevision, systemDark) { s, sel, _, dark ->
         if (s.appColors != "host") return@combine null
-        when (s.terminalTheme) {
+        when (s.terminalThemeId(dark)) {
             "rex" -> {
                 val serverId = sel?.serverId ?: _connections.value.keys.firstOrNull()
+                // A host that sets no colors leaves its terminals in the engine's own, white on
+                // black, and the app around them takes those rather than unrelated wallpaper ones.
                 _connections.value[serverId]?.hostTheme?.value ?: serverId?.let { s.hostThemes[it]?.toColors() }
+                    ?: dev.compy.term.Themes.ENGINE_DEFAULT
             }
             "material" -> null
-            else -> dev.compy.ui.TerminalThemes.fixedColors(s.terminalTheme)
+            else -> dev.compy.ui.TerminalThemes.fixedColors(s, dark)
         }
     }.stateIn(scope, SharingStarted.Eagerly, null)
 

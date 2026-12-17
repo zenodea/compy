@@ -34,6 +34,14 @@ class GhosttyTerminal private constructor(private var handle: Long) {
         if (handle != 0L) nativeSetColors(handle, fg, bg, cursor, palette)
     }
 
+    /**
+     * The cursor's shape (0 bar, 1 block, 2 underline) and blink while no program has asked for
+     * others. What a program asked for stays.
+     */
+    fun setCursorDefaults(style: Int, blink: Boolean) = synchronized(lock) {
+        if (handle != 0L) nativeSetCursorDefaults(handle, style, blink)
+    }
+
     /** Counts the frames copied out, so each view of this terminal can tell when it has an old one. */
     var frame = 0L
         private set
@@ -240,6 +248,7 @@ class GhosttyTerminal private constructor(private var handle: Long) {
         @JvmStatic private external fun nativeScroll(h: Long, delta: Int)
         @JvmStatic private external fun nativeScrollToBottom(h: Long)
         @JvmStatic private external fun nativeSetColors(h: Long, fg: Int, bg: Int, cursor: Int, palette: IntArray?)
+        @JvmStatic private external fun nativeSetCursorDefaults(h: Long, style: Int, blink: Boolean)
         @JvmStatic private external fun nativeRender(h: Long, meta: IntArray, cells: IntArray, extras: IntArray, force: Boolean, above: Int): Boolean
         @JvmStatic private external fun nativeImages(h: Long, out: IntArray): Int
         @JvmStatic private external fun nativeImageSize(h: Long, id: Int, size: IntArray): Boolean

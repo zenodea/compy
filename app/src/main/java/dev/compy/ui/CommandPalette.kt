@@ -195,6 +195,7 @@ fun CommandPalette(
             add("Go to directory…", "cd change folder browse") { controller.files.browse(block, BrowseMode.GoTo) }
         }
         moves.filterNot { it.first }.forEach { add(it.title, it.search, it.run) }
+        add("Change theme…", "colors colours appearance dark light palette import ghostty iterm") { ThemePicker.show() }
     }
     val all = own + keymap?.let { rexCommands(it, controller, onMessage, onClose) }.orEmpty()
     val shown = if (query.isBlank()) {

@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import dev.compy.data.Settings
 import dev.compy.rex.TerminalColors
+import dev.compy.term.Themes
+import dev.compy.term.terminalThemeId
 
 private val FallbackLight = lightColorScheme(primary = Color(0xFF006A75))
 private val FallbackDark = darkColorScheme(primary = Color(0xFF6FD5E3))
@@ -143,7 +145,7 @@ private fun lerpScheme(a: ColorScheme, b: ColorScheme, t: Float): ColorScheme = 
     scrim = lerp(a.scrim, b.scrim, t),
 )
 
-private fun wallpaperScheme(context: Context, dark: Boolean, dynamic: Boolean, amoled: Boolean): ColorScheme {
+internal fun wallpaperScheme(context: Context, dark: Boolean, dynamic: Boolean, amoled: Boolean): ColorScheme {
     val base = when {
         dynamic && dark -> dynamicDarkColorScheme(context)
         dynamic -> dynamicLightColorScheme(context)
@@ -234,68 +236,20 @@ internal fun schemeFromTerminal(c: TerminalColors, amoled: Boolean = false): Col
     )
 }
 
-/** The terminal themes Compy offers. "rex" uses whatever colors the host says. */
+/** The terminal theme in use, as colors. The host's theme is null: each terminal keeps what its host says. */
 object TerminalThemes {
-    data class Option(val id: String, val name: String)
+    /** The chosen theme's colors when they don't depend on the app's, or null for the host's and Material You. */
+    fun fixedColors(settings: Settings, dark: Boolean): TerminalColors? =
+        Themes.find(settings.terminalThemeId(dark), settings.importedThemes)?.colors
 
-    val options = listOf(
-        Option("rex", "Match the Rex host"),
-        Option("material", "Material You"),
-        Option("amoled", "AMOLED black"),
-        Option("paper", "Paper"),
-        Option("nord", "Nord"),
-        Option("gruvbox", "Gruvbox"),
-        Option("dracula", "Dracula"),
-        Option("solarized-dark", "Solarized dark"),
-        Option("solarized-light", "Solarized light"),
+    /** Null means follow what the host says. [dark] is whether the phone is in dark mode. */
+    fun colors(settings: Settings, dark: Boolean, scheme: ColorScheme): TerminalColors? = when (val id = settings.terminalThemeId(dark)) {
+        Themes.HOST -> null
+        Themes.MATERIAL -> materialColors(scheme)
+        else -> Themes.find(id, settings.importedThemes)?.colors
+    }
+
+    fun materialColors(scheme: ColorScheme) = TerminalColors(
+        scheme.onSurface.toArgb(), scheme.surfaceContainerLow.toArgb(), scheme.primary.toArgb(), null,
     )
-
-    private fun c(rgb: Int) = rgb or (0xFF shl 24)
-
-    private fun palette(vararg ansi: Int): IntArray =
-        TerminalColors.BUILTIN_PALETTE.copyOf().also { p -> ansi.forEachIndexed { i, v -> p[i] = c(v) } }
-
-    fun fixedColors(id: String): TerminalColors? = when (id) {
-        "amoled" -> TerminalColors(c(0xE6E6E6), c(0x000000), c(0xFFFFFF), null)
-        "paper" -> TerminalColors(
-            c(0x24292F), c(0xFAFAF8), c(0x24292F),
-            palette(0x24292F, 0xCF222E, 0x116329, 0x7D4E00, 0x0969DA, 0x8250DF, 0x1B7C83, 0x6E7781,
-                0x57606A, 0xA40E26, 0x1A7F37, 0x953800, 0x218BFF, 0xA475F9, 0x3192AA, 0x8C959F),
-        )
-        "nord" -> TerminalColors(
-            c(0xD8DEE9), c(0x2E3440), c(0xD8DEE9),
-            palette(0x3B4252, 0xBF616A, 0xA3BE8C, 0xEBCB8B, 0x81A1C1, 0xB48EAD, 0x88C0D0, 0xE5E9F0,
-                0x4C566A, 0xBF616A, 0xA3BE8C, 0xEBCB8B, 0x81A1C1, 0xB48EAD, 0x8FBCBB, 0xECEFF4),
-        )
-        "gruvbox" -> TerminalColors(
-            c(0xEBDBB2), c(0x282828), c(0xEBDBB2),
-            palette(0x282828, 0xCC241D, 0x98971A, 0xD79921, 0x458588, 0xB16286, 0x689D6A, 0xA89984,
-                0x928374, 0xFB4934, 0xB8BB26, 0xFABD2F, 0x83A598, 0xD3869B, 0x8EC07C, 0xEBDBB2),
-        )
-        "dracula" -> TerminalColors(
-            c(0xF8F8F2), c(0x282A36), c(0xF8F8F2),
-            palette(0x21222C, 0xFF5555, 0x50FA7B, 0xF1FA8C, 0xBD93F9, 0xFF79C6, 0x8BE9FD, 0xF8F8F2,
-                0x6272A4, 0xFF6E6E, 0x69FF94, 0xFFFFA5, 0xD6ACFF, 0xFF92DF, 0xA4FFFF, 0xFFFFFF),
-        )
-        "solarized-dark" -> TerminalColors(
-            c(0x839496), c(0x002B36), c(0x93A1A1),
-            palette(0x073642, 0xDC322F, 0x859900, 0xB58900, 0x268BD2, 0xD33682, 0x2AA198, 0xEEE8D5,
-                0x002B36, 0xCB4B16, 0x586E75, 0x657B83, 0x839496, 0x6C71C4, 0x93A1A1, 0xFDF6E3),
-        )
-        "solarized-light" -> TerminalColors(
-            c(0x657B83), c(0xFDF6E3), c(0x586E75),
-            palette(0x073642, 0xDC322F, 0x859900, 0xB58900, 0x268BD2, 0xD33682, 0x2AA198, 0xEEE8D5,
-                0x002B36, 0xCB4B16, 0x586E75, 0x657B83, 0x839496, 0x6C71C4, 0x93A1A1, 0xFDF6E3),
-        )
-        else -> null
-    }
-
-    /** Null means follow what the host says. */
-    fun colors(id: String, scheme: ColorScheme): TerminalColors? = when (id) {
-        "rex" -> null
-        "material" -> TerminalColors(
-            scheme.onSurface.toArgb(), scheme.surfaceContainerLow.toArgb(), scheme.primary.toArgb(), null,
-        )
-        else -> fixedColors(id)
-    }
 }

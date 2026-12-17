@@ -64,7 +64,7 @@ data class Settings(
     val lineHeight: Float = 1f,
     /** Extra room between letters, in dp. */
     val letterSpacing: Float = 0f,
-    /** `program` follows what runs in the terminal; otherwise `block`, `bar` or `underline`. */
+    /** The cursor until a program asks for another: `block`, `bar` or `underline`. `program`, the old default, is a block. */
     val cursorStyle: String = "program",
     val cursorBlink: Boolean = true,
     /** Thickness of a bar or underline cursor, in dp. */
@@ -105,6 +105,13 @@ data class Settings(
     val mutedTabs: Set<String> = emptySet(),
     /** Small vibrations on keys, switches, drags and the like. */
     val haptics: Boolean = true,
+    /** The terminal theme while the phone is light, used when [terminalThemeFollowsSystem]. [terminalTheme] is the dark one then. */
+    val terminalThemeLight: String = "rex",
+    val terminalThemeFollowsSystem: Boolean = false,
+    /** Themes imported from Ghostty or iTerm files, newest last. */
+    val importedThemes: List<dev.compy.term.ImportedTheme> = emptyList(),
+    /** How long a blinking cursor stays shown, and then hidden, in milliseconds. */
+    val cursorBlinkMs: Int = 530,
 )
 
 /** The most entries kept of anything remembered per pane, session or server. */

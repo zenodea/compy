@@ -191,6 +191,7 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
             SnackbarHost(alertHost, Modifier.align(Alignment.TopCenter).statusBarsPadding()) { Snackbar(it) }
         }
     }
+    ThemePickerHost(app)
 }
 
 @Composable

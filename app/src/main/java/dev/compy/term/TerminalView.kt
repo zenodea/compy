@@ -22,6 +22,7 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.widget.EdgeEffect
 import android.widget.OverScroller
 import dev.compy.rex.RexKey
 import dev.compy.rex.TerminalSession
@@ -168,6 +169,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             if (field == value) return
             val resized = field.lineHeight != value.lineHeight || field.letterSpacing != value.letterSpacing ||
                 field.ligatures != value.ligatures
+            if (field.cursorStyle != value.cursorStyle || field.cursorBlink != value.cursorBlink) cursorDefaultsStale = true
             field = value
             styleGeneration++
             if (resized) {
@@ -280,6 +282,9 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     private var lastRows = 0
     private var reflowedAt = 0L
     private var scrollRemainder = 0f
+    // The stretch Android's own lists give at either end of what can be scrolled.
+    private val edgeTop = EdgeEffect(context)
+    private val edgeBottom = EdgeEffect(context)
     private val scroller = OverScroller(context)
     private var lastFlingY = 0
     private var scrollbarVisibleUntil = 0L
@@ -451,6 +456,10 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         boundTerminal = terminal
         // Another terminal numbers its pictures from the start again.
         if (isNew) dropImages()
+        if (isNew || cursorDefaultsStale) {
+            cursorDefaultsStale = false
+            terminal.setCursorDefaults(look.defaultCursorShape, look.cursorBlink)
+        }
         val changed = synchronized(terminal.lock) {
             terminal.render(isNew || !haveFrame || wantAbove != gotAbove, wantAbove)
             // Another view of this terminal may have taken the change, so go by the frame's number.
@@ -501,6 +510,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             readSelection()
             if (changed || before != selStartY * 31 + selEndY) updateActionMode()
         }
+        readThemeColors()
         canvas.drawColor(defaultBg)
         // Soften the moment text rewraps to a new size, instead of letting it snap.
         if ((cols != lastCols || rows != lastRows) && lastCols != 0) reflowedAt = now
@@ -513,7 +523,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (190 + 65 * t).toInt())
             postInvalidateOnAnimation()
         }
-        blinkOn = ((now - blinkFrom) / BLINK_MS) % 2 == 0L
+        blinkOn = ((now - blinkFrom) / blinkMs) % 2 == 0L
 
         // With nothing above the screen there is nothing to show part of.
         if (meta[GhosttyTerminal.META_ABOVE] == 0) scrollFrac = 0f
@@ -568,12 +578,13 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         canvas.restore()
         if (softening) canvas.restore()
         drawScrollbar(canvas)
+        drawEdges(canvas)
         if (blinks && interactive) {
             // One pending redraw, at the next change of phase. Every frame used to add its own,
             // each of which drew a frame that added another, so a burst of output left the view
             // redrawing constantly for as long as it stayed open.
             removeCallbacks(blinkRunnable)
-            postOnAnimationDelayed(blinkRunnable, BLINK_MS - (now - blinkFrom) % BLINK_MS)
+            postOnAnimationDelayed(blinkRunnable, blinkMs - (now - blinkFrom) % blinkMs)
         }
         if (waiting) {
             // Draw once more when the wait ends, in case the server never fits the terminal.
@@ -583,6 +594,29 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     }
 
     private val blinkRunnable = Runnable { invalidate() }
+
+    private val blinkMs get() = look.cursorBlinkMs.coerceIn(MIN_BLINK_MS, MAX_BLINK_MS).toLong()
+
+    // The theme's colors for selected text and for the character under a block cursor, which
+    // the engine doesn't keep. 0 swaps the text's own colors, as before themes had them.
+    private var selectionBg = 0
+    private var selectionFg = 0
+    private var cursorTextColor = 0
+    /** Set when the cursor's usual shape or blink changed, to tell the engine before the next frame. */
+    private var cursorDefaultsStale = true
+
+    /** Takes the theme's extra colors. Selection colors are in the row recordings, so a change records them again, once. */
+    private fun readThemeColors() {
+        val colors = session?.themeColors
+        val bg = colors?.selectionBackground ?: 0
+        val fg = colors?.selectionForeground ?: 0
+        cursorTextColor = colors?.cursorText ?: 0
+        if (bg != selectionBg || fg != selectionFg) {
+            selectionBg = bg
+            selectionFg = fg
+            styleGeneration++
+        }
+    }
 
     /** Whether the cursor blinks: the person allows it, the program asks for it and this pane has the keyboard. */
     private val blinks get() = look.cursorBlink && meta[GhosttyTerminal.META_CURSOR_BLINK] != 0 && paneFocused
@@ -1280,12 +1314,16 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     }
 
     private fun effectiveBg(fg: Int, bg: Int, flags: Int, defaultFg: Int, defaultBg: Int): Int {
-        if (flags and FLAG_SELECTED != 0) return defaultFg
+        if (flags and FLAG_SELECTED != 0) return if (selectionBg != 0) selectionBg else defaultFg
         return if (flags and FLAG_INVERSE != 0) (if (fg != 0) fg else defaultFg) else if (bg != 0) bg else defaultBg
     }
 
     private fun effectiveFg(fg: Int, bg: Int, flags: Int, defaultFg: Int, defaultBg: Int): Int {
-        if (flags and FLAG_SELECTED != 0) return defaultBg
+        if (flags and FLAG_SELECTED != 0) {
+            if (selectionFg != 0) return selectionFg
+            if (selectionBg == 0) return defaultBg
+        }
+        // Selected text in a theme that only colors the selection's background keeps its own color.
         val color = if (flags and FLAG_INVERSE != 0) (if (bg != 0) bg else defaultBg) else if (fg != 0) fg else defaultFg
         if (!look.improveContrast) return color
         return readable(color, effectiveBg(fg, bg, flags, defaultFg, defaultBg))
@@ -1329,12 +1367,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         val bar = max(1f, Math.round(density * look.cursorWidth).toFloat())
         fillPaint.color = color
         val blinkedOff = blinks && !blinkOn
-        val style = when (look.cursorStyle) {
-            "bar" -> 0
-            "block" -> 1
-            "underline" -> 2
-            else -> meta[GhosttyTerminal.META_CURSOR_STYLE]
-        }
+        // The shape the program asked for, or the one set in Compy, which the engine was given as its usual one.
+        val style = meta[GhosttyTerminal.META_CURSOR_STYLE]
         if (!paneFocused || style == 3) {
             // Four edges inside the cell, which stay sharp where a stroked outline would blur.
             canvas.drawRect(left, top, right, top + thin, fillPaint)
@@ -1349,14 +1383,15 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             2 -> canvas.drawRect(left, bottom - bar, right, bottom, fillPaint)
             else -> {
                 canvas.drawRect(left, top, right, bottom, fillPaint)
-                // The character under a block cursor, in the background's color.
+                // The character under a block cursor, in the theme's color for it or the background's.
                 if (cp == 0 || cp == 0x20 || flags and FLAG_INVISIBLE != 0) return
+                val ink = if (cursorTextColor != 0) cursorTextColor else defaultBg
                 if (cp > 0 && BoxDrawing.handles(cp)) {
-                    BoxDrawing.draw(canvas, cp, left, top, cellW, cellH, defaultBg)
+                    BoxDrawing.draw(canvas, cp, left, top, cellW, cellH, ink)
                     return
                 }
                 val n = appendCell(cp)
-                setTextStyle(flags, defaultBg)
+                setTextStyle(flags, ink)
                 if (cp in 0x20..0x7E) {
                     canvas.drawText(chars, 0, n, left, top + baseline, textPaint)
                 } else {
@@ -1368,7 +1403,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
 
     private fun drawHandles(canvas: Canvas, s: Float) {
         if (!selecting) return
-        handlePaint.color = meta[GhosttyTerminal.META_FG]
+        // In the cursor's color, which themes pick to stand out, as Android's own handles take the accent.
+        handlePaint.color = meta[GhosttyTerminal.META_CURSOR_COLOR].takeIf { it != 0 } ?: meta[GhosttyTerminal.META_FG]
         val r = HANDLE_RADIUS_DP * density / s
         val rows = meta[GhosttyTerminal.META_ROWS]
         val (sx, sy, ex, ey) = ordered()
@@ -1607,6 +1643,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             return true
         }
         val terminal = session?.terminal ?: return false
+        // A stretch at either end gives way first when the finger turns back, as in Android's lists.
+        if (touching && relaxEdge(dy, x)) return true
         // The text follows the finger exactly. Whole rows of the distance go to the engine, and
         // what is left over moves the drawing by part of a row.
         val before = scrollFrac
@@ -1625,7 +1663,52 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         scrollFrac = scrollFrac.coerceIn(0f, max(0f, limit - 0.01f))
         scrollbarVisibleUntil = SystemClock.uptimeMillis() + 800
         invalidate()
-        return older != 0 || scrollFrac != before
+        val moved = older != 0 || scrollFrac != before
+        // A finger dragging past either end stretches the text, rather than nothing happening.
+        if (!moved && touching && height > 0 && width > 0) {
+            if (dy < 0f) edgeTop.onPullDistance(-dy / height, x / width) else edgeBottom.onPullDistance(dy / height, 1f - x / width)
+        }
+        return moved
+    }
+
+    /** Takes back a stretch the finger is moving away from. True when the move went into that. */
+    private fun relaxEdge(dy: Float, x: Float): Boolean {
+        if (height <= 0 || width <= 0) return false
+        val edge = when {
+            dy > 0f && edgeTop.distance > 0f -> edgeTop
+            dy < 0f && edgeBottom.distance > 0f -> edgeBottom
+            else -> return false
+        }
+        val along = if (edge === edgeTop) x / width else 1f - x / width
+        edge.onPullDistance(-abs(dy) / height, along)
+        if (edge.distance == 0f) edge.onRelease()
+        invalidate()
+        return true
+    }
+
+    private fun releaseEdges() {
+        edgeTop.onRelease()
+        edgeBottom.onRelease()
+        if (!edgeTop.isFinished || !edgeBottom.isFinished) invalidate()
+    }
+
+    /** Draws the stretch at an end, which on Android 12 and later stretches the whole view. */
+    private fun drawEdges(canvas: Canvas) {
+        if (edgeTop.isFinished && edgeBottom.isFinished) return
+        var more = false
+        if (!edgeTop.isFinished) {
+            edgeTop.setSize(width, height)
+            more = edgeTop.draw(canvas)
+        }
+        if (!edgeBottom.isFinished) {
+            canvas.save()
+            canvas.translate(width.toFloat(), height.toFloat())
+            canvas.rotate(180f)
+            edgeBottom.setSize(width, height)
+            more = edgeBottom.draw(canvas) || more
+            canvas.restore()
+        }
+        if (more) postInvalidateOnAnimation()
     }
 
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
@@ -1672,7 +1755,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         }
 
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (scaling || selecting || appOwnsScroll || (keepSize && zoom > 1f)) return true
+            // A full-screen program scrolls on with the fling too, by the lines it's sent, as a list would.
+            if (scaling || selecting || (keepSize && zoom > 1f)) return true
             lastFlingY = 0
             scroller.fling(0, 0, 0, velocityY.toInt(), 0, 0, -FLING_RANGE, FLING_RANGE)
             postOnAnimation(flingRunnable)
@@ -1753,9 +1837,17 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         override fun run() {
             if (!scroller.computeScrollOffset()) return
             val y = scroller.currY
-            val moved = scrollByPixels((lastFlingY - y).toFloat(), width / 2f, height / 2f)
+            val dy = (lastFlingY - y).toFloat()
+            val moved = scrollByPixels(dy, width / 2f, height / 2f)
             lastFlingY = y
-            if (moved || y == 0) postOnAnimation(this) else scroller.forceFinished(true)
+            if (moved || y == 0) {
+                postOnAnimation(this)
+            } else {
+                // The end of the history takes the fling's speed as a bounce, not a dead stop.
+                val speed = abs(scroller.currVelocity).toInt()
+                if (dy < 0f) edgeTop.onAbsorb(speed) else if (dy > 0f) edgeBottom.onAbsorb(speed)
+                scroller.forceFinished(true)
+            }
             // The draw that follows lets a part row at the newest line slide away.
             invalidate()
         }
@@ -1852,6 +1944,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         gestures.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             scrollRemainder = 0f
+            releaseEdges()
             draggingHandle = 0
             if (selecting) updateActionMode()
         }
@@ -2228,7 +2321,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         private const val REFLOW_FADE_MS = 160L
         private const val SCROLLBAR_FADE_MS = 250L
         private const val MAX_ARROWS_PER_MOVE = 8
-        private const val BLINK_MS = 530L
+        private const val MIN_BLINK_MS = 100
+        private const val MAX_BLINK_MS = 2000
         private const val HANDLE_RADIUS_DP = 6f
         private const val HANDLE_TOUCH_DP = 28f
         private const val FLING_RANGE = 200_000
