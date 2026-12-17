@@ -1039,17 +1039,19 @@ class ServerConnection(
         })
     }
 
-    fun focusWindow(sessionId: String, windowId: String) = act { c ->
+    fun focusWindow(sessionId: String, windowId: String, onError: (String) -> Unit = {}, onDone: () -> Unit = {}) = act(onError) { c ->
         ensureAttached(sessionId)
         c.call("session.focus_window", buildJsonObject {
             put("session_id", sessionId)
             put("window_id", windowId)
         })
+        onDone()
     }
 
-    fun focusBlock(sessionId: String, blockId: String) = act { c ->
+    fun focusBlock(sessionId: String, blockId: String, onError: (String) -> Unit = {}, onDone: () -> Unit = {}) = act(onError) { c ->
         ensureAttached(sessionId)
         c.call("session.focus_block", ids(sessionId, blockId))
+        onDone()
     }
 
     /**
@@ -1096,7 +1098,7 @@ class ServerConnection(
         c.call("session.float_block", ids(sessionId, blockId) { put("bounds", boundsArray(bounds)) })
     }
 
-    fun setLayerMinimized(sessionId: String, layerId: String, minimized: Boolean, onError: (String) -> Unit = {}) = act({
+    fun setLayerMinimized(sessionId: String, layerId: String, minimized: Boolean, onError: (String) -> Unit = {}, onDone: () -> Unit = {}) = act({
         closing.end(layerId)
         onError(it)
     }) { c ->
@@ -1105,6 +1107,7 @@ class ServerConnection(
             put("state", if (minimized) "minimized" else "normal")
             if (!minimized) put("focus", true)
         })
+        onDone()
     }
 
     /** Brings a floating layer to the front and gives it focus. */
@@ -1167,8 +1170,9 @@ class ServerConnection(
         c.call("block.close", ids(sessionId, blockId))
     }
 
-    fun zoomBlock(sessionId: String, blockId: String, zoom: Boolean) = act { c ->
+    fun zoomBlock(sessionId: String, blockId: String, zoom: Boolean, onError: (String) -> Unit = {}, onDone: () -> Unit = {}) = act(onError) { c ->
         c.call("session.zoom_block", ids(sessionId, blockId) { put("zoom", zoom) })
+        onDone()
     }
 
     fun resizePane(sessionId: String, horizontal: Boolean, beforeId: String, afterId: String, ratio: Float) = act { c ->

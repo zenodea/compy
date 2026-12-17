@@ -552,7 +552,7 @@ private fun FloatingLayer(
                         overflow = TextOverflow.Ellipsis,
                     )
                     BarButton(Icons.Rounded.Remove, "Minimize") {
-                        connection.setLayerMinimized(sessionId, layer.id, true, onMessage)
+                        controller.minimizeLayer(layer.id, true)
                     }
                     BarButton(Icons.Rounded.Close, "Close floating pane") {
                         confirmClose = true

@@ -144,7 +144,8 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
         }
     }
     // One source of haptics for every screen, so one setting turns them all off.
-    CompositionLocalProvider(LocalHaptics provides rememberHaptics(settings.haptics)) {
+    val snackbarLift = remember { SnackbarLift() }
+    CompositionLocalProvider(LocalHaptics provides rememberHaptics(settings.haptics), LocalSnackbarLift provides snackbarLift) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             AnimatedContent(
                 current,
@@ -187,7 +188,7 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
                     )
                 }
             }
-            SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { Snackbar(it) }
+            SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().aboveWorkspaceBars(snackbarLift)) { Snackbar(it) }
             SnackbarHost(alertHost, Modifier.align(Alignment.TopCenter).statusBarsPadding()) { Snackbar(it) }
         }
     }

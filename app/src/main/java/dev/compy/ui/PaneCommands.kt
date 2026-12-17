@@ -92,7 +92,7 @@ internal fun paneCommands(
                         connection.moveBlock(session, focused, anchor.id, horizontal = !portrait, before = false, onError = onMessage)
                     }
                 }
-                add("Minimize pane", "floating hide tray") { connection.setLayerMinimized(session, layer.id, true, onMessage) }
+                add("Minimize pane", "floating hide tray") { controller.minimizeLayer(layer.id, true) }
             } else if (tiled.size > 1) {
                 add("Float pane", "floating popup layer overlay") { connection.floatBlock(session, focused, nextFloatBounds(window), onMessage) }
             }

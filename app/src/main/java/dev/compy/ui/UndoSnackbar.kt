@@ -1,8 +1,18 @@
 package dev.compy.ui
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.IntOffset
 import dev.compy.AppState
 import dev.compy.Selection
 import dev.compy.rex.ServerConnection
@@ -38,4 +48,23 @@ internal fun undoClose(app: AppState, connection: ServerConnection, onMessage: (
             app.requestOpen(Selection(connection.config.id, reopened.sessionId))
         }
     }
+}
+
+/**
+ * How far above the bottom of the screen snackbars sit. The workspace sets it to the top of its
+ * keys and tabs while it is on screen, so Undo and every other message lands just above them and
+ * never over a key. Zero puts snackbars in their usual place.
+ */
+internal class SnackbarLift {
+    var px by mutableIntStateOf(0)
+}
+
+internal val LocalSnackbarLift = staticCompositionLocalOf { SnackbarLift() }
+
+/** Lifts a snackbar host, already clear of the navigation bar, to sit above [lift]. */
+@Composable
+internal fun Modifier.aboveWorkspaceBars(lift: SnackbarLift): Modifier {
+    val navigation = WindowInsets.navigationBars
+    // Read while placing, so a keyboard sliding in moves the snackbar without recomposing it.
+    return offset { IntOffset(0, -(lift.px - navigation.getBottom(this)).coerceAtLeast(0)) }
 }

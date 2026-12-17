@@ -180,7 +180,7 @@ fun CommandPalette(
             }
             add("Split right", "pane new") { connection.newSplit(session, block, horizontal = true, onError = onMessage) }
             add("Split down", "pane new") { connection.newSplit(session, block, horizontal = false, onError = onMessage) }
-            if (paneCount > 1) add(if (zoomed) "Show all panes" else "Zoom pane", "maximize") { connection.zoomBlock(session, block, !zoomed) }
+            if (paneCount > 1) add(if (zoomed) "Show all panes" else "Zoom pane", "maximize") { controller.zoomPane(block, !zoomed) }
             add("Close pane", "kill") { connection.closeBlock(session, block, onMessage) }
         }
         if ((window?.tiledLayer?.blocks?.size ?: 0) > 1) add("Arrange panes", "move swap layout", onArrange)

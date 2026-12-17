@@ -17,6 +17,7 @@ import dev.compy.data.SizeMode
 import dev.compy.rex.ForwardTarget
 import dev.compy.rex.RexKey
 import dev.compy.rex.ServerConnection
+import dev.compy.rex.SessionView
 import dev.compy.rex.TranscriptFeed
 import dev.compy.rex.hostSetupCommand
 import dev.compy.rex.HostInstall
@@ -48,6 +49,87 @@ class WorkspaceController(
     private var sizesHeld = false
 
     var focusedBlockId by mutableStateOf<String?>(null)
+
+    /** Tabs, panes, zooms and minimizes asked for that the server hasn't shown back yet; see [PendingLayout]. */
+    internal var pending by mutableStateOf(PendingLayout())
+        private set
+    private var nextPending = 0L
+
+    /** The session as the screen should show it: the server's view with what was just asked laid over it. */
+    fun shown(view: SessionView?): SessionView? = pending.applyTo(view)
+
+    /** Called with each new view from the server, to let go of what it now shows. */
+    fun settle(view: SessionView?) {
+        pending = pending.settledBy(view)
+    }
+
+    /** Shows the window [windowId] at once and asks Rex to switch to it. */
+    fun showWindow(windowId: String) {
+        val view = connection.views.value[sessionId]
+        if (shown(view)?.activeWindowId == windowId) return
+        ask(PendingLayout.Kind.Window(windowId), "Couldn't switch windows") { failed, done ->
+            connection.focusWindow(sessionId, windowId, failed, done)
+        }
+    }
+
+    /** Gives the pane [blockId] the keyboard at once and tells Rex. */
+    fun focusPane(blockId: String) {
+        focusedBlockId = blockId
+        val window = shown(connection.views.value[sessionId])?.windowOf(blockId) ?: return connection.focusBlock(sessionId, blockId)
+        ask(PendingLayout.Kind.Focus(window.id, blockId), "Couldn't move the keyboard to that pane") { failed, done ->
+            connection.focusBlock(sessionId, blockId, failed, done)
+        }
+    }
+
+    /** Fills the window with the pane [blockId], or with [zoom] false shows every pane again. */
+    fun zoomPane(blockId: String, zoom: Boolean) {
+        val window = shown(connection.views.value[sessionId])?.windowOf(blockId) ?: return
+        ask(PendingLayout.Kind.Zoom(window.id, blockId.takeIf { zoom }), if (zoom) "Couldn't zoom the pane" else "Couldn't show every pane") { failed, done ->
+            connection.zoomBlock(sessionId, blockId, zoom, failed, done)
+        }
+    }
+
+    /** Puts a floating pane away in the tray, or brings it back with the keyboard. */
+    fun minimizeLayer(layerId: String, minimized: Boolean) {
+        val window = shown(connection.views.value[sessionId])?.windows?.firstOrNull { w -> w.layers.any { it.id == layerId } } ?: return
+        ask(PendingLayout.Kind.Minimize(window.id, layerId, minimized), if (minimized) "Couldn't minimize the pane" else "Couldn't bring the pane back") { failed, done ->
+            connection.setLayerMinimized(sessionId, layerId, minimized, failed, done)
+        }
+    }
+
+    /**
+     * Shows [kind] now and sends it. If Rex refuses, or doesn't answer in time, the screen goes back
+     * to what the server has and says so. Once Rex has said yes, the new view is given a moment more
+     * to arrive before the screen stops waiting for it.
+     */
+    private fun ask(kind: PendingLayout.Kind, failure: String, send: (failed: (String) -> Unit, done: () -> Unit) -> Unit) {
+        val since = connection.views.value[sessionId]?.revision ?: -1
+        val token = ++nextPending
+        pending = pending.with(kind, token, since)
+        // The connection answers on its own threads; the screen's state changes on the main one.
+        fun onMain(work: suspend () -> Unit) = app.scope.launch(Dispatchers.Main) { work() }
+        send(
+            { error ->
+                onMain {
+                    if (pending[token] == null) return@onMain
+                    pending = pending.without(token)
+                    showMessage("$failure. $error")
+                }
+            },
+            { onMain { pending = pending.answered(token) } },
+        )
+        onMain {
+            delay(PENDING_ANSWER_MS)
+            val change = pending[token] ?: return@onMain
+            if (!change.answered) {
+                pending = pending.without(token)
+                showMessage("$failure. Rex didn't answer.")
+                return@onMain
+            }
+            delay(PENDING_VIEW_MS)
+            pending = pending.without(token)
+        }
+    }
 
     /** Whether the ports sheet is open, from Forward port… in the palette. */
     var portsShown by mutableStateOf(false)
@@ -468,6 +550,10 @@ class WorkspaceController(
         /** The most text of a conversation that is kept, about 12 MB before it is compressed. */
         private const val MAX_SAVED_CHAT = 12_000_000
         private const val SIZE_DEBOUNCE_MS = 200L
+        /** How long a tap's change shows before Rex must have answered it. */
+        private const val PENDING_ANSWER_MS = 3_000L
+        /** How long after Rex's yes the screen waits for the new view, which comes as a separate event. */
+        private const val PENDING_VIEW_MS = 2_000L
 
         fun mousePayload(action: String, button: String?, col: Int, row: Int): JsonObject = buildJsonObject {
             put("action", action)

@@ -2,7 +2,16 @@ package dev.compy.ui
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInVertically
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.border
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -23,8 +32,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateDpAsState
@@ -36,13 +43,11 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
@@ -50,6 +55,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -60,14 +66,18 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.ViewSidebar
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.offset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -121,7 +131,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import android.content.res.Configuration
-import android.view.HapticFeedbackConstants
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -139,6 +148,15 @@ import dev.compy.rex.ServerConnection
 import dev.compy.rex.SessionView
 import dev.compy.rex.WindowView
 import dev.compy.rex.asWindow
+
+/** How long a drop target must stay under the finger before it ticks. */
+private const val SPAWN_TICK_SETTLE_MS = 40L
+
+/** How long after a session opens a keyboard still leaving holds back its terminals' sizes. */
+private const val ARRIVING_MS = 1_200L
+
+/** At most this long is waited for the keyboard to leave before the overview opens. */
+private const val KEYBOARD_LEAVES_MS = 400L
 
 /** The right-hand side of the app: one session's panes, tabs, keys and actions. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -164,7 +182,10 @@ fun Workspace(
     val foreground by app.foreground.collectAsStateWithLifecycle()
     val settings by app.settings.collectAsStateWithLifecycle()
     val titles by connection.titles.collectAsStateWithLifecycle()
-    val view = views[sessionId]
+    val serverView = views[sessionId]
+    // What was just tapped shows at once, before the server answers; see PendingLayout.
+    LaunchedEffect(serverView) { controller.settle(serverView) }
+    val view = remember(serverView, controller.pending) { controller.shown(serverView) }
     val window = view?.activeWindow
     val detachedPanes by connection.detached.collectAsStateWithLifecycle()
     LaunchedEffect(view, detachedPanes) {
@@ -177,6 +198,9 @@ fun Workspace(
     var overview by rememberSaveable(sessionId) { mutableStateOf(false) }
     // 0 shows the window and 1 the overview, with the window shrinking into its card between them.
     val overviewProgress = remember { Animatable(if (overview) 1f else 0f) }
+    // The workspace's own bars and the overview's header, which take turns rather than cross.
+    val chrome = remember { Animatable(if (overview) 0f else 1f) }
+    val overviewHeader = remember { Animatable(if (overview) 1f else 0f) }
     var areaBounds by remember { mutableStateOf<Rect?>(null) }
     var cardBounds by remember { mutableStateOf<Rect?>(null) }
     var arranging by rememberSaveable(sessionId) { mutableStateOf(false) }
@@ -197,16 +221,25 @@ fun Workspace(
     val minimized = window?.minimizedLayers.orEmpty()
     val tray = remember { MutableTransitionState(minimized.isNotEmpty()) }
     tray.targetState = minimized.isNotEmpty()
+    // The last pane brought back stays in the tray while it slides away, rather than leaving it empty.
+    var shownMinimized by remember { mutableStateOf(minimized) }
+    if (minimized.isNotEmpty()) shownMinimized = minimized
     val progress by connection.progress.collectAsStateWithLifecycle()
     controller.showMessage = onMessage
     controller.insert = rememberInserter(controller)
     val rootView = LocalView.current
+    val haptics = LocalHaptics.current
+    // Snackbars sit just above the keys and tabs under the panes, never over them.
+    val snackbarLift = LocalSnackbarLift.current
+    val areaBottom = areaBounds?.bottom
+    LaunchedEffect(areaBottom) { if (areaBottom != null) snackbarLift.px = (rootView.height - areaBottom).toInt().coerceAtLeast(0) }
+    DisposableEffect(snackbarLift) { onDispose { snackbarLift.px = 0 } }
     // A terminal bell is easy to miss on a phone, so feel it when it's from a pane on screen.
     LaunchedEffect(connection, sessionId) {
         connection.bells.collect { block ->
             // Read when the bell rings: the window from when this started may be gone or changed.
             if (connection.views.value[sessionId]?.activeWindow?.blocks?.any { it.id == block } == true) {
-                rootView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                haptics.confirm()
             }
         }
     }
@@ -232,20 +265,42 @@ fun Workspace(
     }
 
     val imeVisible = WindowInsets.isImeVisible
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
     fun toggleKeyboard() {
         val target = controller.focusedView() ?: return
         if (imeVisible) target.hideKeyboard() else target.showKeyboard()
     }
-    val arrangeInset = animateDpAsState(if (arranging) 28.dp else 0.dp, motion(), label = "arrange")
-    // The tray changes the height terminals have, so it counts as layout moving too.
-    val sizesHeld = layoutMoving || !tray.isIdle
+    val arrangeInset = animateDpAsState(if (arranging) 28.dp else 0.dp, Motion.spatial(), label = "arrange")
+    // A new session opens while its dialog's keyboard is still leaving. Its terminals wait for the
+    // keyboard to be gone, so programs are resized once, not twice.
+    val imeTarget = WindowInsets.imeAnimationTarget
+    val imeSliding by remember { derivedStateOf { ime.getBottom(density) != imeTarget.getBottom(density) } }
+    var arriving by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay(ARRIVING_MS)
+        arriving = false
+    }
+    val sizesHeld = layoutMoving || (arriving && imeSliding)
     LaunchedEffect(sizesHeld) { controller.holdSizes(sizesHeld) }
     // The sidebar already lists every window, so the tab strip only shows without it.
     val showTabs = compact || sidebarHidden
 
+    // One thing at a time: the keyboard goes and the bars fade, then the window shrinks into its
+    // card while the overview's header fades in. Closing runs the other way round.
     LaunchedEffect(overview) {
-        if (overview) controller.focusedView()?.hideKeyboard()
-        overviewProgress.animateTo(if (overview) 1f else 0f, motion(MOTION_LONG))
+        if (overview) {
+            controller.focusedView()?.hideKeyboard()
+            chrome.animateTo(0f, Motion.exit(Motion.QUICK))
+            // Shrinking while the keyboard still slides would aim at a card that is still moving.
+            withTimeoutOrNull(KEYBOARD_LEAVES_MS) { snapshotFlow { ime.getBottom(density) == 0 }.first { it } }
+            launch { overviewHeader.animateTo(1f, Motion.enter(Motion.BRISK, delay = Motion.QUICK)) }
+            overviewProgress.animateTo(1f, Motion.enter(Motion.LONG))
+        } else {
+            launch { overviewHeader.animateTo(0f, Motion.exit(Motion.QUICK)) }
+            overviewProgress.animateTo(0f, Motion.move(Motion.LONG))
+            chrome.animateTo(1f, Motion.enter(Motion.BRISK))
+        }
     }
     // These only change at the ends, so the animation itself never recomposes this screen.
     val overviewShown by remember { derivedStateOf { overviewProgress.value > 0f } }
@@ -283,7 +338,7 @@ fun Workspace(
     }
     val latestConnection = rememberUpdated(connection)
     LaunchedEffect(spawn.overTrash) {
-        if (spawn.overTrash) rootView.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK)
+        if (spawn.overTrash) haptics.tick()
     }
     val latestMessage = rememberUpdated(onMessage)
     val paneLift = remember(spawn) {
@@ -322,7 +377,7 @@ fun Workspace(
                     // No confirmation: dragging into the trash is the deliberate gesture, and the
                     // snackbar's Undo brings the pane back, as for every other way to close one.
                     c.closeBlock(sessionId, moving, error)
-                    rootView.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                    haptics.reject()
                     return
                 }
                 val target = drop?.anchor ?: return
@@ -334,13 +389,16 @@ fun Workspace(
                     DropZone.Top -> c.moveBlock(sessionId, moving, target, horizontal = false, before = true, onError = error)
                     DropZone.Bottom -> c.moveBlock(sessionId, moving, target, horizontal = false, before = false, onError = error)
                 }
-                rootView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                haptics.drop()
             }
         }
     }
     val spawnTarget by remember { derivedStateOf { if (spawn.armed) dropAt(spawn.pointer) else null } }
     LaunchedEffect(spawnTarget?.anchor, spawnTarget?.zone) {
-        if (spawnTarget != null) rootView.performHapticFeedback(HapticFeedbackConstants.SEGMENT_FREQUENT_TICK)
+        // One tick per target the finger rests on, not one for each it brushes past on the way.
+        if (spawnTarget == null) return@LaunchedEffect
+        delay(SPAWN_TICK_SETTLE_MS)
+        haptics.fineTick()
     }
 
     val paneLook = if (settings.paneLayout == "tight") TightPanes else RelaxedPanes
@@ -365,7 +423,7 @@ fun Workspace(
                         spawn.moving = null
                         spawn.dropped = false
                         spawn.overTrash = false
-                        rootView.performHapticFeedback(HapticFeedbackConstants.GESTURE_START)
+                        // Nothing to feel yet: a finger that only lands may be a stray tap.
                         try {
                             while (true) {
                                 val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
@@ -383,11 +441,14 @@ fun Workspace(
                                             onError = onMessage,
                                         )
                                     }
-                                    if (drop != null) rootView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                    if (drop != null) haptics.drop()
                                     break
                                 }
                                 // A press that doesn't move is a stray tap, not a pane being placed.
-                                if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) spawn.armed = true
+                                if (!spawn.armed && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                    spawn.armed = true
+                                    haptics.lift()
+                                }
                                 spawn.pointer = change.position
                                 change.consume()
                             }
@@ -400,7 +461,7 @@ fun Workspace(
         )
         if (overviewShown && view != null) {
             WindowOverview(
-                controller, view, progress = { overviewProgress.value },
+                controller, view, progress = { overviewProgress.value }, header = { overviewHeader.value },
                 onClose = { overview = false },
                 onMessage = onMessage,
                 onActiveCard = { cardBounds = it },
@@ -417,17 +478,10 @@ fun Workspace(
                 .then(if (imeVisible) Modifier else Modifier.navigationBarsPadding()),
         ) {
             if (compact) {
-                Box(Modifier.graphicsLayer { alpha = 1f - overviewProgress.value }) {
+                Box(Modifier.graphicsLayer { alpha = chrome.value }) {
                     CompactTopBar(controller, view, window, onShowSidebar, onOverview = { overview = true }, onArrange = { arranging = true }, onMessage = onMessage, onOpenPalette = { palette = true }, onOpenDetached = { showDetached = true }, onOpenSaved = onOpenSaved, onGoTo = { goTo = true })
                 }
             }
-            var lastOffline by remember { mutableStateOf("") }
-            (state as? ConnectionState.Offline)?.let { lastOffline = it.reason }
-            AnimatedVisibility(
-                state is ConnectionState.Offline,
-                enter = expandVertically(motion()) + fadeIn(motion(MOTION_SHORT)),
-                exit = shrinkVertically(motion()) + fadeOut(motion(MOTION_SHORT)),
-            ) { Notice("Offline: $lastOffline. Trying again…") }
             warning?.let { Notice(it) }
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 Column(Modifier.weight(1f)) {
@@ -460,38 +514,35 @@ fun Workspace(
                                 }
                             },
                     ) {
-                        if (window == null && view == null) {
-                            PanePlaceholders(controller, Modifier.fillMaxSize())
-                        } else if (window == null) {
-                            Text(
-                                "This session has no windows",
-                                Modifier.align(Alignment.Center),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        if (window == null) {
+                            if (view == null) {
+                                // The session's last layout, as empty panes, until Rex says what it is now.
+                                PanePlaceholders(controller, Modifier.fillMaxSize())
+                            } else {
+                                NoWindows(onNewWindow = { connection.newWindow(sessionId, onMessage) }, Modifier.align(Alignment.Center))
+                            }
                         } else {
                             val order = view.windows.map { it.id }
-                            AnimatedContent(
-                                window.id,
-                                Modifier.fillMaxSize(),
+                            val switching = updateTransition(window.id, label = "window")
+                            switching.AnimatedContent(
+                                // The old window fades out before the new one fades in; between them
+                                // shows the terminals' own color, never the page around the panes.
+                                Modifier.fillMaxSize().windowSwitchBackdrop(switching, terminalBackdrop(controller)) { overviewProgress.value == 0f },
                                 transitionSpec = {
                                     if (overviewProgress.value > 0f) {
                                         EnterTransition.None togetherWith ExitTransition.None
                                     } else {
                                         // Tabs slide in the direction they sit in the tab strip.
-                                        val direction = if (order.indexOf(targetState) >= order.indexOf(initialState)) 1 else -1
-                                        (slideInHorizontally(motion()) { direction * it / 6 } + fadeIn(motion(MOTION_SHORT))) togetherWith
-                                            (slideOutHorizontally(motion()) { -direction * it / 6 } + fadeOut(motion(MOTION_SHORT)))
+                                        Motion.windowSwitch(if (order.indexOf(targetState) >= order.indexOf(initialState)) 1 else -1)
                                     }
                                 },
-                                label = "window",
                             ) { id ->
                                 val shownWindow = view.windows.firstOrNull { it.id == id } ?: return@AnimatedContent
                                 PaneArea(
                                     controller, shownWindow, Modifier.fillMaxSize(),
                                     onPaneTapped = { block ->
                                         if (block != controller.focusedBlockId) {
-                                            controller.focusedBlockId = block
-                                            connection.focusBlock(sessionId, block)
+                                            controller.focusPane(block)
                                         } else if (!settings.openKeyboardManually) {
                                             controller.focusedView()?.showKeyboard()
                                         }
@@ -515,19 +566,28 @@ fun Workspace(
                                 )
                             }
                         }
+                        // Over the bottom corner of the panes, so putting a pane away resizes no other.
+                        androidx.compose.animation.AnimatedVisibility(
+                            tray,
+                            Modifier.align(Alignment.BottomEnd).zIndex(1f),
+                            enter = slideInVertically(Motion.enter(Motion.MEDIUM)) { it } + fadeIn(Motion.enter(Motion.BRISK)),
+                            exit = slideOutVertically(Motion.exit(Motion.BRISK)) { it } + fadeOut(Motion.exit()),
+                        ) {
+                            MinimizedTray(controller, shownMinimized, onMessage)
+                        }
                     }
                     AnimatedVisibility(
                         finding,
-                        enter = expandVertically(motion()) + fadeIn(motion(MOTION_SHORT)),
-                        exit = shrinkVertically(motion()) + fadeOut(motion(MOTION_SHORT)),
+                        enter = expandVertically(Motion.enter()) + fadeIn(Motion.enter(Motion.BRISK)),
+                        exit = shrinkVertically(Motion.exit(Motion.BRISK)) + fadeOut(Motion.exit()),
                     ) {
                         FindBar(controller, onClose = { finding = false })
                     }
                     AnimatedContent(
                         arranging,
-                        Modifier.graphicsLayer { alpha = 1f - overviewProgress.value },
+                        Modifier.graphicsLayer { alpha = chrome.value },
                         transitionSpec = {
-                            (fadeIn(motion(MOTION_SHORT)) togetherWith fadeOut(motion(MOTION_SHORT))) using SizeTransform(clip = false)
+                            (fadeIn(Motion.enter(210, 90)) togetherWith fadeOut(Motion.exit(90))) using SizeTransform(clip = false)
                         },
                         label = "bottom",
                     ) { arrange ->
@@ -553,18 +613,11 @@ fun Workspace(
                         } else if (view != null) {
                             Column {
                                 AnimatedVisibility(
-                                    tray,
-                                    enter = expandVertically(motion()) + fadeIn(motion(MOTION_SHORT)),
-                                    exit = shrinkVertically(motion()) + fadeOut(motion(MOTION_SHORT)),
-                                ) {
-                                    MinimizedTray(controller, minimized, onMessage)
-                                }
-                                AnimatedVisibility(
                                     showTabs,
-                                    enter = expandVertically(motion(MOTION_LONG)) + fadeIn(motion(MOTION_LONG)),
-                                    exit = shrinkVertically(motion(MOTION_LONG)) + fadeOut(motion(MOTION_SHORT)),
+                                    enter = expandVertically(Motion.enter()) + fadeIn(Motion.enter()),
+                                    exit = shrinkVertically(Motion.exit(Motion.MEDIUM)) + fadeOut(Motion.exit()),
                                 ) {
-                                    WindowPills(controller, view, onMessage, onOpenComposer = { composer = true })
+                                    WindowTabs(controller, view, onMessage, onOpenComposer = { composer = true })
                                 }
                                 UploadStrip(controller)
                                 KeyBar(
@@ -580,9 +633,9 @@ fun Workspace(
                 }
                 AnimatedVisibility(
                     !compact && !arranging,
-                    Modifier.graphicsLayer { alpha = 1f - overviewProgress.value },
-                    enter = expandHorizontally(motion()) + fadeIn(motion(MOTION_SHORT)),
-                    exit = shrinkHorizontally(motion()) + fadeOut(motion(MOTION_SHORT)),
+                    Modifier.graphicsLayer { alpha = chrome.value },
+                    enter = expandHorizontally(Motion.enter()) + fadeIn(Motion.enter(Motion.BRISK)),
+                    exit = shrinkHorizontally(Motion.exit(Motion.MEDIUM)) + fadeOut(Motion.exit()),
                 ) {
                     SideRail(
                         controller, view, window, sidebarHidden,
@@ -598,6 +651,20 @@ fun Workspace(
                 }
             }
         }
+        // Over the top of the panes rather than above them, so going offline resizes no terminal.
+        ConnectionBanner(
+            connection,
+            Modifier
+                .zIndex(1.5f)
+                .offset { areaBounds?.translate(-origin)?.let { IntOffset(it.left.toInt(), it.top.toInt()) } ?: IntOffset.Zero }
+                .layout { measurable, constraints ->
+                    val width = areaBounds?.width?.toInt()?.coerceIn(0, constraints.maxWidth) ?: constraints.maxWidth
+                    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = 0))
+                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                }
+                // It slides down from under the pane area's top edge, not over the bar above.
+                .clipToBounds(),
+        )
         PaneSpawnOverlay(spawn, spawnTarget, localArea, Modifier.zIndex(3f))
     }
 
@@ -672,6 +739,7 @@ private fun CompactTopBar(
     val connection = controller.connection
     val folders by connection.folders.collectAsStateWithLifecycle()
     val titles by connection.titles.collectAsStateWithLifecycle()
+    val sessions by connection.sessions.collectAsStateWithLifecycle()
     val statuses by connection.statuses.collectAsStateWithLifecycle()
     val programs by connection.programs.collectAsStateWithLifecycle()
     val attention by connection.attention.collectAsStateWithLifecycle()
@@ -693,7 +761,7 @@ private fun CompactTopBar(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    window?.displayTitle(titles) ?: view?.label.orEmpty(),
+                    window?.displayTitle(titles) ?: view?.label ?: sessions.firstOrNull { it.id == controller.sessionId }?.label.orEmpty(),
                     Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
@@ -709,6 +777,16 @@ private fun CompactTopBar(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        val zoomed = window?.zoomedBlockId
+        AnimatedVisibility(
+            zoomed != null,
+            enter = fadeIn(Motion.enter(Motion.BRISK)) + scaleIn(Motion.enter(Motion.BRISK), initialScale = 0.8f),
+            exit = fadeOut(Motion.exit()) + scaleOut(Motion.exit(), targetScale = 0.8f),
+        ) {
+            // Remembered, so it keeps its count while it fades out.
+            val hidden = remember(window?.id, zoomed) { (window?.shownBlocks?.size ?: 1) - 1 }
+            ZoomedChip(hidden.coerceAtLeast(1), onShowAll = { zoomed?.let { controller.zoomPane(it, false) } })
+        }
         SaveButton(controller, onOpenSaved, filled = false)
         RoundButton(Icons.Rounded.GridView, "All windows", filled = false, tint = muted, onClick = onOverview)
         ActionsMenu(controller, view, window, onArrange, onMessage, filled = false, onOpenPalette = onOpenPalette, onOpenDetached = onOpenDetached)
@@ -723,7 +801,7 @@ private fun CompactTopBar(
 @Composable
 private fun SaveButton(controller: WorkspaceController, onOpenSaved: () -> Unit, filled: Boolean) {
     val scheme = MaterialTheme.colorScheme
-    val view = LocalView.current
+    val haptics = LocalHaptics.current
     var saved by remember { mutableStateOf(false) }
     LaunchedEffect(saved) {
         if (saved) {
@@ -736,15 +814,13 @@ private fun SaveButton(controller: WorkspaceController, onOpenSaved: () -> Unit,
         if (saved) "Saved" else "Save this pane to read offline. Hold to open saved panes.",
         filled = filled,
         tint = if (saved) scheme.primary else if (filled) scheme.onSurface else scheme.onSurfaceVariant,
-        onLongClick = {
-            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            onOpenSaved()
-        },
+        // The long press makes its own vibration.
+        onLongClick = onOpenSaved,
     ) {
         val block = controller.focusedBlockId ?: return@RoundButton
         controller.savePane(block) {
             saved = true
-            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+            haptics.confirm()
         }
     }
 }
@@ -770,8 +846,8 @@ private fun SideRail(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val scale = fadeIn(motion(MOTION_LONG)) + scaleIn(motion(MOTION_LONG), initialScale = 0.7f)
-        val shrink = fadeOut(motion(MOTION_SHORT)) + scaleOut(motion(MOTION_SHORT), targetScale = 0.7f)
+        val scale = fadeIn(Motion.enter()) + scaleIn(Motion.enter(), initialScale = 0.7f)
+        val shrink = fadeOut(Motion.exit()) + scaleOut(Motion.exit(), targetScale = 0.7f)
         AnimatedVisibility(sidebarHidden, enter = scale, exit = shrink) {
             RoundButton(Icons.Rounded.ViewSidebar, "Show sessions", onClick = onShowSidebar)
         }
@@ -845,7 +921,7 @@ private fun ActionsMenu(
                 enabled = focused != null && paneCount > 1,
                 onClick = {
                     open = false
-                    focused?.let { connection.zoomBlock(sessionId, it, !zoomed) }
+                    focused?.let { controller.zoomPane(it, !zoomed) }
                 },
             )
             DropdownMenuItem(
@@ -858,7 +934,7 @@ private fun ActionsMenu(
                 },
             )
             DropdownMenuItem(
-                text = { Text("Close pane") },
+                text = { Text("Close pane", color = if (focused != null) MaterialTheme.colorScheme.error else Color.Unspecified) },
                 enabled = focused != null,
                 onClick = {
                     open = false
@@ -915,7 +991,7 @@ private fun ActionsMenu(
                     text = { Text("Minimize pane") },
                     onClick = {
                         open = false
-                        connection.setLayerMinimized(sessionId, focusedLayer.id, true, onMessage)
+                        controller.minimizeLayer(focusedLayer.id, true)
                     },
                 )
             } else {
@@ -950,8 +1026,8 @@ private fun ActionsMenu(
             DropdownMenuItem(
                 text = { Text("Keep other device's size") },
                 trailingIcon = { Switch(checked = keepSize, onCheckedChange = null) },
+                // A switch stays in sight, so its change can be seen; the menu stays open.
                 onClick = {
-                    open = false
                     controller.setSizeMode(if (keepSize) SizeMode.TakeOver else SizeMode.Keep)
                 },
             )
@@ -972,7 +1048,7 @@ private fun ActionsMenu(
                 },
             )
             DropdownMenuItem(
-                text = { Text("End session") },
+                text = { Text("End session", color = MaterialTheme.colorScheme.error) },
                 onClick = {
                     open = false
                     confirmEnd = true
@@ -1004,7 +1080,7 @@ private fun ActionsMenu(
                 TextButton(onClick = {
                     confirmEnd = false
                     connection.destroySession(sessionId, onMessage)
-                }) { Text("End session") }
+                }) { Text("End session", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmEnd = false }) { Text("Cancel") } },
         )
@@ -1012,102 +1088,6 @@ private fun ActionsMenu(
 }
 
 private enum class RenameTarget { Window, Session }
-
-/** A capsule of window tabs. The active one shows its name; the others are just their icons. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun WindowPills(controller: WorkspaceController, view: SessionView, onMessage: (String) -> Unit, onOpenComposer: () -> Unit) {
-    val connection = controller.connection
-    val statuses by connection.statuses.collectAsStateWithLifecycle()
-    val attention by connection.attention.collectAsStateWithLifecycle()
-    val titles by connection.titles.collectAsStateWithLifecycle()
-    val programs by connection.programs.collectAsStateWithLifecycle()
-    val scheme = MaterialTheme.colorScheme
-    var menuFor by remember { mutableStateOf<String?>(null) }
-    var renaming by remember { mutableStateOf<WindowView?>(null) }
-    val tabs = rememberLazyListState()
-    val activeIndex = view.windows.indexOfFirst { it.id == view.activeWindow?.id }
-    LaunchedEffect(activeIndex) { if (activeIndex >= 0) tabs.animateScrollToItem(activeIndex) }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(top = 6.dp, bottom = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        LazyRow(
-            state = tabs,
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .animateContentSize(motion())
-                .clip(CircleShape)
-                .background(scheme.surfaceContainerHigh)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            items(view.windows, key = { it.id }) { window ->
-                val active = window.id == view.activeWindow?.id
-                val tabColor by animateColorAsState(
-                    if (active) scheme.surfaceContainerHighest else scheme.surfaceContainerHigh,
-                    motion(),
-                    label = "tab",
-                )
-                Box(Modifier.animateItem()) {
-                    Row(
-                        Modifier
-                            .clip(CircleShape)
-                            .background(tabColor)
-                            .combinedClickable(
-                                onClick = { connection.focusWindow(controller.sessionId, window.id) },
-                                onLongClick = { menuFor = window.id },
-                            )
-                            .padding(horizontal = 5.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        WindowTile(window, statuses, programs, attention, size = 22.dp)
-                        AnimatedVisibility(
-                            active,
-                            enter = expandHorizontally(motion()) + fadeIn(motion(MOTION_SHORT)),
-                            exit = shrinkHorizontally(motion()) + fadeOut(motion(MOTION_SHORT)),
-                        ) {
-                            Text(
-                                window.displayTitle(titles),
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = 7.dp, end = 6.dp).widthIn(max = 150.dp),
-                            )
-                        }
-                    }
-                    DropdownMenu(menuFor == window.id, onDismissRequest = { menuFor = null }) {
-                        DropdownMenuItem(text = { Text("Rename") }, onClick = {
-                            menuFor = null
-                            renaming = window
-                        })
-                        val muted = window.id in controller.app.settings.collectAsStateWithLifecycle().value.mutedTabs
-                        DropdownMenuItem(text = { Text(if (muted) "Unmute alerts" else "Mute alerts") }, onClick = {
-                            menuFor = null
-                            controller.app.setTabMuted(connection, window, !muted)
-                        })
-                        DropdownMenuItem(text = { Text("Close window") }, onClick = {
-                            menuFor = null
-                            connection.closeWindow(controller.sessionId, window.id, onMessage)
-                        })
-                    }
-                }
-            }
-        }
-        RoundButton(Icons.Rounded.Add, "New window", size = 36.dp, tint = scheme.onSurfaceVariant) {
-            connection.newWindow(controller.sessionId, onMessage)
-        }
-        RoundButton(Icons.Rounded.EditNote, "Compose", size = 36.dp, tint = scheme.onSurfaceVariant, onClick = onOpenComposer)
-    }
-    renaming?.let { window ->
-        RenameDialog("Rename window", window.label, onDismiss = { renaming = null }) { label ->
-            renaming = null
-            connection.renameWindow(controller.sessionId, window.id, label, onMessage)
-        }
-    }
-}
 
 /** Floating panes that are minimized. Tap one to bring it back, or hold it for more. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -1123,7 +1103,7 @@ private fun MinimizedTray(controller: WorkspaceController, layers: List<LayerVie
     var menuFor by remember { mutableStateOf<String?>(null) }
     var closing by remember { mutableStateOf<String?>(null) }
     LazyRow(
-        Modifier.fillMaxWidth().padding(top = 6.dp),
+        Modifier.padding(bottom = 8.dp),
         contentPadding = PaddingValues(horizontal = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1132,10 +1112,12 @@ private fun MinimizedTray(controller: WorkspaceController, layers: List<LayerVie
             Box(Modifier.animateItem()) {
                 Row(
                     Modifier
+                        // It floats over a terminal, which is often black, so it needs its own edge.
+                        .shadow(4.dp, CircleShape)
                         .clip(CircleShape)
                         .background(scheme.surfaceContainerHigh)
                         .combinedClickable(
-                            onClick = { connection.setLayerMinimized(sessionId, layer.id, false, onMessage) },
+                            onClick = { controller.minimizeLayer(layer.id, false) },
                             onLongClick = { menuFor = layer.id },
                         )
                         .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -1153,11 +1135,14 @@ private fun MinimizedTray(controller: WorkspaceController, layers: List<LayerVie
                 DropdownMenu(menuFor == layer.id, onDismissRequest = { menuFor = null }) {
                     DropdownMenuItem(text = { Text("Restore") }, onClick = {
                         menuFor = null
-                        connection.setLayerMinimized(sessionId, layer.id, false, onMessage)
+                        controller.minimizeLayer(layer.id, false)
                     })
-                    DropdownMenuItem(text = { Text("Close") }, onClick = {
+                    DropdownMenuItem(text = { Text("Close", color = scheme.error) }, onClick = {
                         menuFor = null
-                        closing = layer.id
+                        // One pane closes with Undo, as every other pane does. Rex can't bring back
+                        // a whole floating layer of several at once, so that still asks first.
+                        val only = layer.blocks.singleOrNull()
+                        if (only != null) connection.closeBlock(sessionId, only.id, onMessage) else closing = layer.id
                     })
                 }
             }
@@ -1172,7 +1157,7 @@ private fun MinimizedTray(controller: WorkspaceController, layers: List<LayerVie
                 TextButton(onClick = {
                     closing = null
                     connection.closeLayer(sessionId, layer, onMessage)
-                }) { Text("Close") }
+                }) { Text("Close", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { closing = null }) { Text("Cancel") } },
         )
@@ -1258,7 +1243,7 @@ private fun DetachedSheet(controller: WorkspaceController, window: WindowView?, 
                 TextButton(onClick = {
                     closing = null
                     connection.closeBlock(sessionId, block.id, onMessage)
-                }) { Text("Close") }
+                }) { Text("Close", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { closing = null }) { Text("Cancel") } },
         )
@@ -1420,6 +1405,7 @@ private fun WindowOverview(
     controller: WorkspaceController,
     view: SessionView,
     progress: () -> Float,
+    header: () -> Float,
     onClose: () -> Unit,
     onMessage: (String) -> Unit,
     onActiveCard: (Rect) -> Unit,
@@ -1440,13 +1426,16 @@ private fun WindowOverview(
             .pointerInput(Unit) { detectTapGestures { } },
     ) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Row(Modifier.graphicsLayer { alpha = progress() }, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.graphicsLayer { alpha = header() }, verticalAlignment = Alignment.CenterVertically) {
                 Text(view.label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 RoundButton(Icons.Rounded.Add, "New window", onClick = { connection.newWindow(controller.sessionId, onMessage) })
                 Spacer(Modifier.width(8.dp))
                 RoundButton(Icons.Rounded.Close, "Close", onClick = onClose)
             }
+            // Opens where the current window's card is, so the window has a card in sight to shrink into.
+            val grid = rememberLazyGridState(initialFirstVisibleItemIndex = view.windows.indexOfFirst { it.id == view.activeWindow?.id }.coerceAtLeast(0))
             LazyVerticalGrid(
+                state = grid,
                 columns = GridCells.Adaptive(220.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -1459,7 +1448,7 @@ private fun WindowOverview(
                             .animateItem()
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
-                                connection.focusWindow(controller.sessionId, window.id)
+                                controller.showWindow(window.id)
                                 onClose()
                             },
                     ) {
@@ -1468,7 +1457,6 @@ private fun WindowOverview(
                             Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(1.35f)
-                                .then(if (active) Modifier.onGloballyPositioned { onActiveCard(it.boundsInRoot()) } else Modifier)
                                 .graphicsLayer {
                                     // The real window flies into the active card; others fade in around it.
                                     alpha = if (active) ((progress() - 0.85f) / 0.15f).coerceIn(0f, 1f) else progress()
@@ -1477,7 +1465,11 @@ private fun WindowOverview(
                                         scaleX = scale
                                         scaleY = scale
                                     }
-                                },
+                                }
+                                // A ring marks the window that was showing.
+                                .border(2.dp, if (active) scheme.primary else Color.Transparent, RoundedCornerShape(14.dp))
+                                .padding(4.dp)
+                                .then(if (active) Modifier.onGloballyPositioned { onActiveCard(it.boundsInRoot()) } else Modifier),
                         )
                         Row(Modifier.padding(top = 8.dp).graphicsLayer { alpha = progress() }, verticalAlignment = Alignment.CenterVertically) {
                             WindowTile(window, statuses, programs, attention, size = 22.dp)
@@ -1488,6 +1480,7 @@ private fun WindowOverview(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (active) Text("Current", style = MaterialTheme.typography.labelMedium, color = scheme.primary)
                         }
                     }
                 }
