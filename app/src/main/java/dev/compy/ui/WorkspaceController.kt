@@ -13,6 +13,7 @@ import androidx.core.net.toUri
 import dev.compy.AppState
 import dev.compy.data.KeyDef
 import dev.compy.data.SizeMode
+import dev.compy.rex.ForwardTarget
 import dev.compy.rex.RexKey
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.TranscriptFeed
@@ -46,6 +47,9 @@ class WorkspaceController(
     private var sizesHeld = false
 
     var focusedBlockId by mutableStateOf<String?>(null)
+
+    /** Whether the ports sheet is open, from Forward port… in the palette. */
+    var portsShown by mutableStateOf(false)
 
     private val feeds = HashMap<String, TranscriptFeed>()
 
@@ -375,6 +379,8 @@ class WorkspaceController(
 
     /** Opens a web link that the pane [blockId] showed. */
     fun openLink(blockId: String, url: String) {
+        // A link to the pane's own machine, such as a dev server an agent started, opens through a forward.
+        ForwardTarget.loopbackLink(url)?.let { return forwardAndOpen(context, it) }
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure { showMessage("No app can open that link") }

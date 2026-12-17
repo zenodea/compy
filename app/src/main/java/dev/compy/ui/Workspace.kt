@@ -603,6 +603,7 @@ fun Workspace(
     if (showDetached) {
         DetachedSheet(controller, window, onClose = { showDetached = false }, onMessage = onMessage)
     }
+    if (controller.portsShown) PortsSheet(controller, onClose = { controller.portsShown = false })
 
     controller.pendingPaste?.let { paste ->
         AlertDialog(

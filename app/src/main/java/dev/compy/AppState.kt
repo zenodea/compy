@@ -152,6 +152,7 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         }
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
         StatusPublisher(context, this).start()
+        dev.compy.system.ForwardService.follow(context, this)
         scope.launch {
             connections.collectLatest { map ->
                 coroutineScope {

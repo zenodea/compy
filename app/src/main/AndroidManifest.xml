@@ -170,6 +170,15 @@
                 android:value="Keeps a connection to the person's own Rex terminal servers so it can alert them when a program needs attention." />
         </service>
 
+        <service
+            android:name=".system.ForwardService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps a port that the person forwarded from their own Rex server to this phone open while they use it in a browser." />
+        </service>
+
         <receiver
             android:name=".system.AlertReplyReceiver"
             android:exported="false" />

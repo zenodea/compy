@@ -375,8 +375,9 @@ private fun ServerSection(
             Icon(Icons.Rounded.Laptop, null, Modifier.size(20.dp), tint = scheme.onSurface)
             Column(Modifier.padding(start = 10.dp).weight(1f)) {
                 Text(serverLabel, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val forwards by connection.forwards.forwards.collectAsStateWithLifecycle()
                 val detail = when (val s = state) {
-                    ConnectionState.Connected -> null
+                    ConnectionState.Connected -> forwardSummary(forwards)
                     ConnectionState.Connecting -> "Connecting…"
                     is ConnectionState.Offline -> s.reason
                 }

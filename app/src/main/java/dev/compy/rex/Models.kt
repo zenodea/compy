@@ -229,6 +229,8 @@ internal fun parseDetachedBlocks(e: JsonElement?): List<BlockInfo> =
         if (block["placement"].str() == "placed") return@mapNotNull null
         // The terminal that sets a host up for chat is the app's own, and gone in seconds.
         if (block["label"].str() == HOST_INSTALL_LABEL) return@mapNotNull null
+        // A tunnel, such as a port forward, has nothing to show as a pane.
+        if (block["creator_name"].str() == "com.superlogical.tunnel") return@mapNotNull null
         parseBlock(block)
     }
 

@@ -183,6 +183,10 @@ fun CommandPalette(
         if ((window?.tiledLayer?.blocks?.size ?: 0) > 1) add("Arrange panes", "move swap layout", onArrange)
         window?.let { add("New floating pane", "popup layer overlay") { connection.newFloatingPane(session, it.id, nextFloatBounds(it), onMessage) } }
         add("Detached panes", "background hidden running list", onDetached)
+        add("Forward port…", "tunnel localhost web server browser open listening dev") { controller.portsShown = true }
+        if (controller.connection.forwards.forwards.value.isNotEmpty()) {
+            add("Close port forward…", "stop tunnel localhost ports") { controller.portsShown = true }
+        }
         add("New window", "tab") { connection.newWindow(session, onMessage) }
         add("All windows", "overview tabs", onOverview)
         focused?.let { block ->

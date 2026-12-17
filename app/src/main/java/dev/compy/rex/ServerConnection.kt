@@ -232,6 +232,7 @@ class ServerConnection(
         }
         terminals.values.forEach { it.stop() }
         terminals.clear()
+        forwards.stopAll()
         attempt = null
         control?.close()
         control = null
@@ -728,6 +729,9 @@ class ServerConnection(
         }
         return SideControl(side, welcome.apiRevision, http, config.url)
     }
+
+    /** Ports on this server's machines forwarded to this phone. They outlive any screen. */
+    val forwards: PortForwards by lazy { PortForwards(this, scope) }
 
     private suspend fun ensureAttached(sessionId: String) {
         attachLock.withLock {

@@ -1222,7 +1222,7 @@ fun TerminalPane(
                 view.bind(null)
             },
         )
-        if (chat) {
+        if (chat) ForwardingLinks(controller, blockId) {
             AgentChat(
                 controller,
                 blockId,
