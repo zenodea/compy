@@ -164,6 +164,7 @@ fun CommandPalette(
             onMessage("Copied a command. Paste it into a shell on the computer running Rex and press Enter.")
         }
         add("Compose a message", "composer voice long", onCompose)
+        add("Quick look", "links files paths urls open browser screen") { controller.openQuickLook() }
         focused?.let { block ->
             add("Save this pane to read offline", "history keep archive download export later") { controller.savePane(block) }
             add("Share a picture of this pane", "screenshot image send export") { controller.sharePicture(block) }

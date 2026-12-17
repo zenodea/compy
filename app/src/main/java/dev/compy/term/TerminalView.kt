@@ -69,6 +69,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         fun copyText(text: String)
         fun clipboardText(): String?
         fun openUrl(url: String)
+        /** Opens a file or folder the terminal named, as written there: absolute, from `~`, or relative. */
+        fun openPath(path: String) = Unit
         /** Hands text to another app through Android's share sheet. */
         fun shareText(text: String)
         fun showMessage(text: String)
@@ -559,6 +561,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         drawImages(canvas, IMAGE_OVER_TEXT)
         canvas.translate(0f, scrollFrac)
         drawLinks(canvas, defaultFg)
+        drawFlash(canvas, defaultFg)
         if (searchActive) drawSearchHighlights(canvas, terminal, cols)
         drawCursor(canvas, cols, rows, defaultFg, defaultBg)
         drawHandles(canvas, s)
@@ -1021,12 +1024,183 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         return true
     }
 
-    private fun linkAt(col: Int, row: Int): String? {
+    /** Every web link and file path on screen, once each, for a list to pick from. */
+    fun screenTargets(): List<TapTarget> = tapTargets().distinctBy { it.kind to it.target }
+
+    /** Everything on screen a tap can open. Worked out when asked, which is only on a touch. */
+    private fun tapTargets(): List<TapTarget> {
+        if (!haveFrame) return emptyList()
         refreshLinks()
-        val hyperlink = session?.terminal?.hyperlinkAt(col, row)
-        val url = hyperlink ?: links.firstOrNull { it.contains(col, row) }?.url ?: return null
-        // A program can print any link target, so only ever hand web links to other apps.
-        return url.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        val cols = meta[GhosttyTerminal.META_COLS]
+        val rows = meta[GhosttyTerminal.META_ROWS]
+        val text = rowText()
+        val terminal = session?.terminal
+        val known = HashMap<Int, String?>()
+        val marked = TapTargets.marked(text, cols) { x, y ->
+            val at = y * cols + x
+            if (cells[at * CELL + 3] and GhosttyTerminal.FLAG_LINK == 0) {
+                null
+            } else {
+                if (at !in known) known[at] = terminal?.hyperlinkAt(x, y)
+                known[at]
+            }
+        }
+        // A saved pane has no machine to open a file on.
+        val paths = if (readOnly) {
+            emptyList()
+        } else {
+            TerminalPaths.find(text, List(rows) { y -> cells[y * cols * CELL + 3] and GhosttyTerminal.FLAG_WRAPS != 0 })
+        }
+        return TapTargets.combine(marked, links, paths).filter { !readOnly || it.kind == TapTarget.Kind.Link }
+    }
+
+    /** The target within [reachDp] of a touch, the nearest when there are several. */
+    private fun targetNear(x: Float, y: Float, reachDp: Float, markedOnly: Boolean, skipRows: IntRange = IntRange.EMPTY): TapTarget? {
+        if (!haveFrame || drawScale <= 0f) return null
+        val col = (x - originX) / (cellW * drawScale)
+        val row = ((y - originY) / drawScale - scrollFrac) / cellH
+        val targets = tapTargets().filter { t -> (!markedOnly || t.marked) && t.segments.none { it.row in skipRows } }
+        return TapTargets.nearest(targets, col, row, cellW * drawScale, cellH * drawScale, reachDp * density)
+    }
+
+    /**
+     * What a tap opens, if anything. A finger is far less exact than a mouse, so a tap near a
+     * link or path opens it, rather than bringing up the keyboard the person didn't want.
+     *
+     * A program that takes the mouse, such as vim, htop or tmux, hears every other tap as a
+     * click, and those clicks mean something to it. A phone has no Ctrl to hold for "open this
+     * link instead", which is how a desktop terminal decides, so here a tap that lands right on
+     * something drawn as a link opens it and isn't passed on, and every other tap goes to the
+     * program as before. Paths in plain text aren't drawn as links, so in such a program they
+     * stay the program's: a tap on a file name in vim still moves vim's cursor there.
+     *
+     * While the keyboard is up, a tap on the line being typed moves the cursor, so nothing on
+     * that line is opened by it.
+     */
+    private fun tappedTarget(x: Float, y: Float, typingHere: Boolean): TapTarget? {
+        if (wantsMouse) return targetNear(x, y, MOUSE_REACH_DP, markedOnly = true)
+        val typingRows = if (typingHere && look.tapMovesCursor && !appOwnsScroll) cursorLineRows() else IntRange.EMPTY
+        if (cellY(y) in typingRows) return null
+        return targetNear(x, y, TAP_REACH_DP, markedOnly = false, skipRows = typingRows)
+    }
+
+    /** The rows of the line the cursor is on, which a long line wraps over several of. */
+    private fun cursorLineRows(): IntRange {
+        val cols = meta[GhosttyTerminal.META_COLS]
+        val rows = meta[GhosttyTerminal.META_ROWS]
+        val cy = meta[GhosttyTerminal.META_CURSOR_Y]
+        if (meta[GhosttyTerminal.META_CURSOR_VISIBLE] == 0 || cy !in 0 until rows || rowsUp() != 0) return IntRange.EMPTY
+        fun wraps(y: Int) = cells[y * cols * CELL + 3] and GhosttyTerminal.FLAG_WRAPS != 0
+        var first = cy
+        while (first > 0 && wraps(first - 1)) first--
+        var last = cy
+        while (last + 1 < rows && wraps(last)) last++
+        return first..last
+    }
+
+    /** Shows which link a tap was taken for, with a light tick, a moment before it opens. */
+    private fun openTarget(target: TapTarget) {
+        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        flash(target)
+        opening?.let { removeCallbacks(it) }
+        val open = Runnable {
+            opening = null
+            open(target)
+        }
+        opening = open
+        postDelayed(open, OPEN_DELAY_MS)
+    }
+
+    private fun open(target: TapTarget) {
+        when (target.kind) {
+            TapTarget.Kind.Link -> if (TapTargets.isWeb(target.target)) host?.openUrl(target.target)
+            TapTarget.Kind.Path -> host?.openPath(target.target)
+        }
+    }
+
+    private var flashed: TapTarget? = null
+    private var flashedAt = 0L
+    private var opening: Runnable? = null
+    private var targetMenu: ActionMode? = null
+
+    // A sheet or another app coming up hides the menu, and it shouldn't leave its link lit.
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) targetMenu?.finish()
+    }
+
+    private fun flash(target: TapTarget) {
+        flashed = target
+        flashedAt = SystemClock.uptimeMillis()
+        invalidate()
+    }
+
+    /** A soft box over the whole of a link that was just tapped, fading out, or held while its menu is open. */
+    private fun drawFlash(canvas: Canvas, defaultFg: Int) {
+        val target = flashed ?: return
+        val held = targetMenu != null
+        val t = if (held) 0f else (SystemClock.uptimeMillis() - flashedAt).toFloat() / FLASH_MS
+        if (t >= 1f) {
+            flashed = null
+            return
+        }
+        fillPaint.color = (defaultFg and 0xFFFFFF) or ((0x48 * (1f - t * t)).toInt() shl 24)
+        val r = 3 * density
+        for (s in target.segments) {
+            rect.set(s.start * cellW - r, s.row * cellH, (s.end + 1) * cellW + r, (s.row + 1) * cellH)
+            canvas.drawRoundRect(rect, r, r, fillPaint)
+        }
+        if (!held) postInvalidateOnAnimation()
+    }
+
+    /** Open, copy or share a held link or path, or select text there as a hold does elsewhere. */
+    private fun showTargetMenu(target: TapTarget, col: Int, row: Int) {
+        targetMenu?.finish()
+        flash(target)
+        val written = if (target.line != null) "${target.target}:${target.line}" else target.target
+        targetMenu = startActionMode(object : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                menu.add(0, ID_OPEN, 0, "Open").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                menu.add(0, ID_COPY, 1, if (target.kind == TapTarget.Kind.Path) "Copy path" else "Copy link")
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                menu.add(0, ID_SHARE, 2, "Share").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                menu.add(0, ID_SELECT, 3, "Select text").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                return true
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                mode.finish()
+                when (item.itemId) {
+                    ID_OPEN -> openTarget(target)
+                    ID_COPY -> host?.copyText(written)
+                    ID_SHARE -> host?.shareText(written)
+                    ID_SELECT -> startSelection(col, row)
+                }
+                return true
+            }
+
+            override fun onDestroyActionMode(mode: ActionMode) {
+                if (targetMenu === mode) targetMenu = null
+                // Let the box fade from here, rather than vanish.
+                if (flashed === target) flashedAt = SystemClock.uptimeMillis()
+                invalidate()
+            }
+
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: android.graphics.Rect) {
+                val s = drawScale
+                val top = originY + scrollFrac * s
+                val first = target.segments.minOf { it.row }
+                val last = target.segments.maxOf { it.row }
+                outRect.set(
+                    (originX + target.segments.minOf { it.start } * cellW * s).toInt(),
+                    (top + first * cellH * s).toInt(),
+                    (originX + (target.segments.maxOf { it.end } + 1) * cellW * s).toInt(),
+                    (top + (last + 1) * cellH * s).toInt(),
+                )
+            }
+        }, ActionMode.TYPE_FLOATING)
     }
 
     private fun appendCell(cp: Int): Int {
@@ -1467,15 +1641,12 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             }
             val col = cellX(e.x)
             val row = cellY(e.y)
-            if (!wantsMouse) {
-                val url = linkAt(col, row)
-                if (url != null) {
-                    host?.openUrl(url)
-                    return true
-                }
-            }
             // Read before the tap is passed on, which may be what brings the keyboard up.
             val typingHere = paneFocused && keyboardShown()
+            tappedTarget(e.x, e.y, typingHere)?.let {
+                openTarget(it)
+                return true
+            }
             host?.onTapped()
             if (wantsMouse) {
                 host?.sendMouse("press", "left", col, row)
@@ -1511,7 +1682,9 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         override fun onLongPress(e: MotionEvent) {
             if (scaling) return
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-            startSelection(cellX(e.x), cellY(e.y))
+            // Holding a link is where a phone offers to copy or share it, so it gets its own menu.
+            val target = if (selecting) null else targetNear(e.x, e.y, HOLD_REACH_DP, markedOnly = false)
+            if (target != null) showTargetMenu(target, cellX(e.x), cellY(e.y)) else startSelection(cellX(e.x), cellY(e.y))
         }
 
         /** A second tap selects the word under it. A program that takes the mouse gets the taps itself. */
@@ -1626,7 +1799,10 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         }
         parent?.requestDisallowInterceptTouchEvent(true)
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> touching = true
+            MotionEvent.ACTION_DOWN -> {
+                touching = true
+                targetMenu?.finish()
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 touching = false
                 invalidate()
@@ -1931,6 +2107,9 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         removeCallbacks(fitWaitOver)
         removeCallbacks(findLinks)
         removeCallbacks(edgeScroll)
+        opening?.let { removeCallbacks(it) }
+        opening = null
+        targetMenu?.finish()
         edgeScrolling = false
         linksPending = false
         scroller.forceFinished(true)
@@ -2058,6 +2237,15 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         private const val ID_OPEN = 3
         private const val ID_OUTPUT = 4
         private const val ID_SHARE = 5
+        private const val ID_SELECT = 6
+        /** How far from a link a tap still opens it: about the width of a fingertip's wobble. */
+        private const val TAP_REACH_DP = 14f
+        /** The same in a program that takes the mouse, where only a tap right on a link opens it. */
+        private const val MOUSE_REACH_DP = 3f
+        private const val HOLD_REACH_DP = 6f
+        /** Long enough to see which link was taken, short enough not to feel slow. */
+        private const val OPEN_DELAY_MS = 110L
+        private const val FLASH_MS = 380L
         private const val TRIPLE_TAP_MS = 450L
         private const val BAR_MIN_DP = 40f
         private const val BAR_TOUCH_DP = 32f

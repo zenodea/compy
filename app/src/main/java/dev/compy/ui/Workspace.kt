@@ -246,6 +246,15 @@ fun Workspace(
     val overviewShown by remember { derivedStateOf { overviewProgress.value > 0f } }
     val overviewSettled by remember { derivedStateOf { overviewProgress.value >= 1f } }
     val overviewClosed by remember { derivedStateOf { overviewProgress.value == 0f } }
+    // Back at a terminal, from another pane, the overview, a sheet or another app, the keyboard
+    // comes back for whoever asked to keep it open. It waits for the screen to settle first.
+    val keyboardBack = settings.keepKeyboardOpen && foreground && state == ConnectionState.Connected && overviewClosed &&
+        !palette && !composer && !finding && !showDetached && controller.quickLook == null
+    LaunchedEffect(keyboardBack, controller.focusedBlockId) {
+        if (!keyboardBack) return@LaunchedEffect
+        delay(250)
+        controller.focusedView()?.showKeyboard()
+    }
 
     val spawn = remember(sessionId) { PaneSpawn() }
     var origin by remember { mutableStateOf(Offset.Zero) }
@@ -476,7 +485,7 @@ fun Workspace(
                                         if (block != controller.focusedBlockId) {
                                             controller.focusedBlockId = block
                                             connection.focusBlock(sessionId, block)
-                                        } else {
+                                        } else if (!settings.openKeyboardManually) {
                                             controller.focusedView()?.showKeyboard()
                                         }
                                         connection.clearAttention(block)
@@ -602,6 +611,7 @@ fun Workspace(
     if (composer) {
         ComposerSheet(controller, settings.composerSendsEnter, onClose = { composer = false })
     }
+    controller.quickLook?.let { QuickLookSheet(controller, it) }
     if (palette) {
         CommandPalette(
             controller, window,
@@ -848,6 +858,14 @@ private fun ActionsMenu(
                     open = false
                     uploadTo = focused
                     pickFiles.launch(arrayOf("*/*"))
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Links and files on screen…") },
+                enabled = focused != null,
+                onClick = {
+                    open = false
+                    controller.openQuickLook()
                 },
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

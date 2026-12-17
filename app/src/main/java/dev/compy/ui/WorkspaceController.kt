@@ -144,6 +144,9 @@ class WorkspaceController(
 
     var pendingPaste by mutableStateOf<PendingPaste?>(null)
 
+    /** The links and paths listed by Quick Look while it is open. */
+    var quickLook by mutableStateOf<QuickLookList?>(null)
+
     /**
      * Pastes from the clipboard. Several lines going to a program that doesn't take a paste as one
      * piece, such as a plain shell, would each run as a command, so those are confirmed first.
@@ -356,11 +359,20 @@ class WorkspaceController(
         override fun copyText(text: String) = copy(text)
         override fun clipboardText() = this@WorkspaceController.clipboardText()
 
-        override fun openUrl(url: String) {
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }.onFailure { this@WorkspaceController.showMessage("No app can open that link") }
-        }
+        override fun openUrl(url: String) = openLink(blockId, url)
+        override fun openPath(path: String) = this@WorkspaceController.openPath(blockId, path)
+    }
+
+    /** Opens a web link that the pane [blockId] showed. */
+    fun openLink(blockId: String, url: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { showMessage("No app can open that link") }
+    }
+
+    /** Opens a file or folder on the machine of the pane [blockId], named as the pane wrote it. */
+    fun openPath(blockId: String, path: String) {
+        showMessage("Files can't be opened yet")
     }
 
     private fun applySize(blockId: String) {

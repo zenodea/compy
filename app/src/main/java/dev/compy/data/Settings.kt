@@ -97,6 +97,10 @@ data class Settings(
     val askedBatteryExemption: Boolean = false,
     val lastServerId: String? = null,
     val lastSessionId: String? = null,
+    /** A tap on a terminal never brings up the keyboard; the keyboard button does. */
+    val openKeyboardManually: Boolean = false,
+    /** The keyboard comes back up on returning to a terminal. */
+    val keepKeyboardOpen: Boolean = false,
 )
 
 /** The most entries kept of anything remembered per pane, session or server. */

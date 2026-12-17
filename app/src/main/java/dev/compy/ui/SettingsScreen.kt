@@ -413,6 +413,12 @@ private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> 
                         update { it.copy(pasteWarning = on) }
                     }
                     Row2("Key bar", "Reorder keys, add your own and arrange pages", onClick = onEditKeyBar)
+                    SwitchRow("Open keyboard manually", "Leave the keyboard closed when you tap a terminal; open it from the keyboard button", settings.openKeyboardManually) { on ->
+                        update { it.copy(openKeyboardManually = on) }
+                    }
+                    SwitchRow("Keep keyboard open", "Open the keyboard again when you come back to a terminal", settings.keepKeyboardOpen) { on ->
+                        update { it.copy(keepKeyboardOpen = on) }
+                    }
                 }
             }
             item {
