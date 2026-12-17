@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -207,37 +209,47 @@ fun CommandPalette(
         all.filter { c -> listOfNotNull(c.title, c.subtitle, c.keys, c.searchText).any { it.contains(query.trim(), ignoreCase = true) } }
     }
     val scheme = MaterialTheme.colorScheme
+    // Like Go to Anything: the field is ready to type into as the sheet opens, the best match is
+    // always the top row and Enter runs it.
+    val list = rememberLazyListState()
+    LaunchedEffect(query) { list.scrollToItem(0) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = scheme.surfaceContainer,
     ) {
-        Column(Modifier.imePadding()) {
+        // A fixed height, so the search field stays put while the matches change under it.
+        Column(Modifier.fillMaxHeight(0.88f).imePadding()) {
             Row(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .height(44.dp)
+                    .height(48.dp)
                     .clip(CircleShape)
                     .background(scheme.surfaceContainerHighest)
-                    .padding(horizontal = 14.dp),
+                    .padding(start = 14.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
                 Box(Modifier.padding(start = 10.dp).weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) Text("Search commands", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                    if (query.isEmpty()) Text("Search commands", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1)
                     BasicTextField(
                         query, { query = it },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
                         cursorBrush = SolidColor(scheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                         keyboardActions = KeyboardActions(onGo = { shown.firstOrNull()?.run?.invoke() }),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     )
                 }
+                if (query.isNotEmpty()) {
+                    RoundButton(Icons.Rounded.Close, "Clear", size = 40.dp, filled = false, tint = scheme.onSurfaceVariant) { query = "" }
+                }
             }
-            LazyColumn(Modifier.heightIn(max = 520.dp), contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp)) {
+            LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp)) {
                 val sections = shown.groupBy { it.section }
                 sections.forEach { (section, commands) ->
                     item(key = "section-$section") {
@@ -278,19 +290,25 @@ fun CommandPalette(
 @Composable
 private fun CommandRow(command: Command, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
+    val icon = remember(command.title) { CommandIcons.kind(command.title) }
     Row(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = command.run)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // Rows without an obvious picture keep its room, so every title starts in line.
+        Box(Modifier.padding(end = 16.dp).size(22.dp), contentAlignment = Alignment.Center) {
+            if (icon != null) Icon(CommandIcons.vector(icon), null, Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
+        }
         Column(Modifier.weight(1f)) {
-            Text(command.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(command.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             command.subtitle?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(it, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         command.keys?.let {

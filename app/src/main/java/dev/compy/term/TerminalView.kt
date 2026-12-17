@@ -28,6 +28,7 @@ import android.widget.OverScroller
 import dev.compy.rex.RexKey
 import dev.compy.rex.TerminalSession
 import dev.compy.rex.TerminalSource
+import dev.compy.ui.Haptics
 import dev.compy.term.GhosttyTerminal.Companion.FLAG_BOLD
 import dev.compy.term.GhosttyTerminal.Companion.FLAG_FAINT
 import dev.compy.term.GhosttyTerminal.Companion.FLAG_INVERSE
@@ -251,6 +252,21 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     private var selEndY = 0
     private var draggingHandle = 0
     private var actionMode: ActionMode? = null
+
+    /**
+     * The app's haptics, so what the terminal vibrates for follows "Vibrate on touch". The screen
+     * showing the terminal hands them over; until it does only the phone's own setting applies.
+     */
+    var haptics = Haptics(this) { true }
+
+    /** The app's accent color, which the selection's handles are drawn in. */
+    var accent = 0xFF6750A4.toInt()
+        set(value) {
+            if (field != value) {
+                field = value
+                if (selecting) invalidate()
+            }
+        }
 
     /**
      * When true this terminal keeps another device's size. Pinching then zooms the picture and
@@ -588,6 +604,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         if (softening) canvas.restore()
         drawScrollbar(canvas)
         drawEdges(canvas)
+        drawSizeReadout(canvas)
         if (blinks && interactive) {
             // One pending redraw, at the next change of phase. Every frame used to add its own,
             // each of which drew a frame that added another, so a burst of output left the view
@@ -1143,7 +1160,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
 
     /** Shows which link a tap was taken for, with a light tick, a moment before it opens. */
     private fun openTarget(target: TapTarget) {
-        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        haptics.detent()
         flash(target)
         opening?.let { removeCallbacks(it) }
         val open = Runnable {
@@ -1412,14 +1429,22 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
 
     private fun drawHandles(canvas: Canvas, s: Float) {
         if (!selecting) return
-        // In the cursor's color, which themes pick to stand out, as Android's own handles take the accent.
-        handlePaint.color = meta[GhosttyTerminal.META_CURSOR_COLOR].takeIf { it != 0 } ?: meta[GhosttyTerminal.META_FG]
+        handlePaint.color = SelectionHandles.color(accent, meta[GhosttyTerminal.META_BG])
         val r = HANDLE_RADIUS_DP * density / s
         val rows = meta[GhosttyTerminal.META_ROWS]
         val (sx, sy, ex, ey) = ordered()
         // An end that has scrolled out of view has no handle to hold.
-        if (sy in 0 until rows) canvas.drawCircle(sx * cellW, sy * cellH, r, handlePaint)
-        if (ey in 0 until rows) canvas.drawCircle((ex + 1) * cellW, (ey + 1) * cellH, r, handlePaint)
+        if (sy in 0 until rows) drawHandle(canvas, sx * cellW, (sy + 1) * cellH, r, s, start = true)
+        if (ey in 0 until rows) drawHandle(canvas, (ex + 1) * cellW, (ey + 1) * cellH, r, s, start = false)
+    }
+
+    /** One handle, its point at ([x], [y]) in the grid: the bottom corner of the selection's end. */
+    private fun drawHandle(canvas: Canvas, x: Float, y: Float, r: Float, s: Float, start: Boolean) {
+        val left = SelectionHandles.hangsLeft(start, originX + x * s, 2 * r * s, width.toFloat())
+        val cx = if (left) x - r else x + r
+        canvas.drawCircle(cx, y + r, r, handlePaint)
+        // The quarter nearest the text is square, which makes the point.
+        canvas.drawRect(min(cx, x), y, max(cx, x), y + r, handlePaint)
     }
 
     // The scroll position marker, which can be held and dragged while it shows.
@@ -1776,7 +1801,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
 
         override fun onLongPress(e: MotionEvent) {
             if (scaling) return
-            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            haptics.longPress()
             // Holding a link is where a phone offers to copy or share it, so it gets its own menu.
             val target = if (selecting) null else targetNear(e.x, e.y, HOLD_REACH_DP, markedOnly = false)
             if (target != null) showTargetMenu(target, cellX(e.x), cellY(e.y)) else startSelection(cellX(e.x), cellY(e.y))
@@ -1785,7 +1810,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         /** A second tap selects the word under it. A program that takes the mouse gets the taps itself. */
         override fun onDoubleTap(e: MotionEvent): Boolean {
             if (scaling || wantsMouse) return false
-            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            haptics.longPress()
             startSelection(cellX(e.x), cellY(e.y))
             doubleTapAt = SystemClock.uptimeMillis()
             doubleTapRow = cellY(e.y)
@@ -1879,19 +1904,69 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                 invalidate()
                 return true
             }
-            val next = (fontSizeSp * detector.scaleFactor).coerceIn(MIN_FONT, MAX_FONT)
-            if (abs(next - fontSizeSp) >= 0.25f) {
-                fontSizeSp = next
-                return true
-            }
-            return false
+            val next = PinchSize.next(fontSizeSp, fontSizeSp * detector.scaleFactor, MIN_FONT, MAX_FONT) ?: return false
+            fontSizeSp = next
+            if (PinchSize.isWhole(next)) haptics.detent() else haptics.fineTick()
+            readoutFadeFrom = Long.MAX_VALUE
+            invalidate()
+            return true
         }
 
         override fun onScaleEnd(detector: ScaleGestureDetector) {
             if (!keepSize) host?.onFontSizeChanged(fontSizeSp)
+            if (readoutFadeFrom == Long.MAX_VALUE) {
+                readoutFadeFrom = SystemClock.uptimeMillis() + READOUT_HOLD_MS
+                invalidate()
+            }
             post { scaling = false }
         }
     })
+
+    /** While pinching, and a moment after: when the note of the text size starts to fade. 0 for no note. */
+    private var readoutFadeFrom = 0L
+    private val readoutText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        color = Color.WHITE
+    }
+    private val readoutBack = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /**
+     * A small note in the middle of the pane while pinching: the text size and the grid it gives.
+     * It lies over the text and never moves it, and fades a moment after the fingers lift, at once
+     * when the phone is set to remove animations.
+     */
+    private fun drawSizeReadout(canvas: Canvas) {
+        if (readoutFadeFrom == 0L) return
+        val since = SystemClock.uptimeMillis() - readoutFadeFrom
+        val fades = android.animation.ValueAnimator.areAnimatorsEnabled()
+        val alpha = when {
+            since < 0 -> 1f
+            fades && since < READOUT_FADE_MS -> 1f - since.toFloat() / READOUT_FADE_MS
+            else -> 0f
+        }
+        if (alpha <= 0f) {
+            readoutFadeFrom = 0L
+            return
+        }
+        val cols = if (reportsSize) wantCols else meta[GhosttyTerminal.META_COLS]
+        val rows = if (reportsSize) wantRows else meta[GhosttyTerminal.META_ROWS]
+        val label = PinchSize.label(fontSizeSp, cols, rows)
+        readoutText.textSize = 14 * scaledDensity
+        readoutText.alpha = (255 * alpha).toInt()
+        readoutBack.color = READOUT_BACK
+        readoutBack.alpha = (Color.alpha(READOUT_BACK) * alpha).toInt()
+        val w = readoutText.measureText(label) + 32 * density
+        val h = 36 * density
+        val cx = width / 2f
+        val cy = height / 2f
+        rect.set(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+        canvas.drawRoundRect(rect, h / 2, h / 2, readoutBack)
+        canvas.drawText(label, cx, cy - (readoutText.ascent() + readoutText.descent()) / 2, readoutText)
+        // While the fingers are down every step draws anyway; after, the fade asks for its own frames.
+        if (readoutFadeFrom != Long.MAX_VALUE) {
+            if (since < 0) postInvalidateDelayed(-since) else postInvalidateOnAnimation()
+        }
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -1931,7 +2006,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                 scroller.forceFinished(true)
                 draggingBar = true
                 barGrab = event.y - barTop
-                performHapticFeedback(android.view.HapticFeedbackConstants.GESTURE_START)
+                haptics.lift()
                 invalidate()
                 return true
             }
@@ -2037,6 +2112,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         // The finger is still down, and dragging on from here moves the selection's end.
         terminal.grabSelection(first = false)
         readSelection()
+        grabDx = 0f
+        grabDy = 0f
         draggingHandle = 2
         invalidate()
         updateActionMode()
@@ -2044,6 +2121,9 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
 
     private var dragX = 0f
     private var dragY = 0f
+    /** From the finger to the character a held handle points at. */
+    private var grabDx = 0f
+    private var grabDy = 0f
     private var edgeDirection = 0
     private var edgeScrolling = false
 
@@ -2052,8 +2132,10 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         val terminal = session?.terminal ?: return
         dragX = px
         dragY = py
+        val before = listOf(selStartX, selStartY, selEndX, selEndY)
         terminal.extendSelection(cellX(px), cellY(py))
         readSelection()
+        if (before != listOf(selStartX, selStartY, selEndX, selEndY)) haptics.textStep()
         invalidate()
         val top = max(0f, originY)
         val bottom = min(height.toFloat(), originY + meta[GhosttyTerminal.META_ROWS] * cellH * drawScale)
@@ -2090,19 +2172,35 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val (sx, sy, ex, ey) = ordered()
-                val reach = HANDLE_TOUCH_DP * density
+                val rows = meta[GhosttyTerminal.META_ROWS]
+                val reach = HANDLE_TOUCH_DP * density / 2
+                val radius = HANDLE_RADIUS_DP * density
+                // Each handle's point, and the middle of its round body, which is what a finger takes.
                 val startPx = originX + sx * cellW * s
-                val startPy = originY + (sy * cellH + scrollFrac) * s
                 val endPx = originX + (ex + 1) * cellW * s
+                val startPy = originY + ((sy + 1) * cellH + scrollFrac) * s
                 val endPy = originY + ((ey + 1) * cellH + scrollFrac) * s
-                val nearStart = abs(event.x - startPx) < reach && abs(event.y - startPy) < reach
-                val nearEnd = abs(event.x - endPx) < reach && abs(event.y - endPy) < reach
+                fun bodyX(px: Float, start: Boolean) =
+                    if (SelectionHandles.hangsLeft(start, px, 2 * radius, width.toFloat())) px - radius else px + radius
+                fun distance(px: Float, py: Float, row: Int, start: Boolean): Float {
+                    if (row !in 0 until rows) return Float.MAX_VALUE
+                    val dx = abs(event.x - bodyX(px, start))
+                    val dy = abs(event.y - (py + radius))
+                    return if (dx < reach && dy < reach) dx + dy else Float.MAX_VALUE
+                }
+                val toStart = distance(startPx, startPy, sy, start = true)
+                val toEnd = distance(endPx, endPy, ey, start = false)
                 draggingHandle = when {
-                    nearEnd -> 2
-                    nearStart -> 1
+                    toEnd < Float.MAX_VALUE && toEnd <= toStart -> 2
+                    toStart < Float.MAX_VALUE -> 1
                     else -> 0
                 }
                 if (draggingHandle != 0) {
+                    // The finger holds the body, below and beside the point. What moves is the
+                    // character the point is on, so the text under the finger isn't what counts.
+                    val half = cellW * s / 2
+                    grabDx = (if (draggingHandle == 1) startPx + half else endPx - half) - event.x
+                    grabDy = (if (draggingHandle == 1) startPy else endPy) - cellH * s / 2 - event.y
                     // The opposite end stays on its text while this one follows the finger.
                     session?.terminal?.grabSelection(first = draggingHandle == 1)
                     return true
@@ -2111,7 +2209,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             }
             MotionEvent.ACTION_MOVE -> {
                 if (draggingHandle == 0) return false
-                dragSelectionTo(event.x, event.y)
+                dragSelectionTo(event.x + grabDx, event.y + grabDy)
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -2195,7 +2293,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                     (left + sx * cellW * s).toInt(),
                     (top + sy.coerceIn(0, last) * cellH * s).toInt(),
                     (left + (ex + 1) * cellW * s).toInt(),
-                    (top + (ey.coerceIn(0, last) + 1) * cellH * s).toInt(),
+                    // The handles hang below the last line, and a menu put underneath stays off them.
+                    (top + (ey.coerceIn(0, last) + 1) * cellH * s + 2 * HANDLE_RADIUS_DP * density).toInt(),
                 )
             }
         }, ActionMode.TYPE_FLOATING)
@@ -2334,8 +2433,14 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         private const val MAX_ARROWS_PER_MOVE = 8
         private const val MIN_BLINK_MS = 100
         private const val MAX_BLINK_MS = 2000
-        private const val HANDLE_RADIUS_DP = 6f
-        private const val HANDLE_TOUCH_DP = 28f
+        /** Half the width of a handle as drawn. */
+        private const val HANDLE_RADIUS_DP = 11f
+        /** How long the note of the text size stays after a pinch, and how long it takes to fade. */
+        private const val READOUT_HOLD_MS = 450L
+        private const val READOUT_FADE_MS = 200L
+        private const val READOUT_BACK = 0xE0303033.toInt()
+        /** The square around a handle's body that a finger can take it by. */
+        private const val HANDLE_TOUCH_DP = 48f
         private const val FLING_RANGE = 200_000
         private const val ID_COPY = 1
         private const val ID_PASTE = 2

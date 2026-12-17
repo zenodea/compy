@@ -1226,6 +1226,7 @@ fun TerminalPane(
     val scheme = MaterialTheme.colorScheme
     TerminalTheme(app, session)
     val latestTap = rememberUpdated(onTapped)
+    val haptics = LocalHaptics.current
     val programs by controller.connection.programs.collectAsStateWithLifecycle()
     val statuses by controller.connection.statuses.collectAsStateWithLifecycle()
     val statusApp = statuses[blockId]?.app
@@ -1239,7 +1240,6 @@ fun TerminalPane(
     val emptyColor = paneBackground(controller)
     val fontSize = settings.paneFontSizes[blockId] ?: settings.fontSizeSp
     var scrolledUp by remember(blockId) { mutableStateOf(false) }
-    val haptics = LocalHaptics.current
     val chatSwap = remember { Motion.fadeThrough() }
     val terminalShown = animateFloatAsState(
         if (chat) 0f else 1f,
@@ -1267,6 +1267,7 @@ fun TerminalPane(
                     view.fontSizeSp = fontSize
                     view.emptyColor = emptyColor
                     view.host = controller.host(blockId) { latestTap.value() }
+                    view.haptics = haptics
                     // A keyboard only covers the pane. The terminal keeps the size it has without one.
                     view.fullHeight = { extent?.full ?: 0 }
                     view.onScrolledUp = { scrolledUp = it }
@@ -1284,6 +1285,7 @@ fun TerminalPane(
                 view.fontSizeSp = fontSize
                 view.emptyColor = emptyColor
                 view.look = terminalLook
+                view.accent = scheme.primary.toArgb()
                 view.tag.let { if (it !== fonts) { view.tag = fonts; view.fontsChanged() } }
             },
             onRelease = { view ->

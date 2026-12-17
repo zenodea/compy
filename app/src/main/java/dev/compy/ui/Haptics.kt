@@ -51,6 +51,12 @@ class Haptics(private val view: View?, private val enabled: () -> Boolean) {
 
     /** A handle of the selection moved by a character. */
     fun textStep() = play(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+
+    /**
+     * A hold that was taken: for the few places that notice a hold themselves, such as the
+     * terminal or a button that has turned off the one Compose would make, so it obeys the setting.
+     */
+    fun longPress() = play(HapticFeedbackConstants.LONG_PRESS)
 }
 
 /** The app's haptics, given at the root. Outside it, as in a preview, they do nothing. */

@@ -20,13 +20,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,8 +63,12 @@ internal const val MOTION_LONG = 340
 
 internal fun <T> motion(duration: Int = MOTION_MEDIUM) = tween<T>(duration, easing = EmphasizedEasing)
 
-/** The one round icon button used across the app. It dips slightly while pressed. */
-@OptIn(ExperimentalFoundationApi::class)
+/**
+ * The one round icon button used across the app. It dips slightly while pressed. However small it
+ * is drawn, it takes touches across at least 48 dp, so a thumb that lands just beside it still counts.
+ * Held, it says what it does, unless holding it does something of its own.
+ */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun RoundButton(
     icon: ImageVector,
@@ -67,27 +78,68 @@ fun RoundButton(
     filled: Boolean = true,
     tint: Color = MaterialTheme.colorScheme.onSurface,
     iconRotation: Float = 0f,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.88f else 1f, motion(MOTION_SHORT), label = "press")
-    val rotation by animateFloatAsState(iconRotation, motion(), label = "rotation")
-    val shownTint by animateColorAsState(tint, motion(MOTION_SHORT), label = "tint")
+    // Kept as state and read only while drawing, so a press doesn't build the button again each frame.
+    val scale = animateFloatAsState(if (pressed) 0.88f else 1f, Motion.effects(), label = "press")
+    val rotation by animateFloatAsState(iconRotation, Motion.spatial(), label = "rotation")
+    val shownTint by animateColorAsState(tint, Motion.effects(), label = "tint")
+    if (onLongClick == null) {
+        TooltipBox(
+            TooltipDefaults.rememberPlainTooltipPositionProvider(),
+            tooltip = { PlainTooltip { Text(description) } },
+            state = rememberTooltipState(),
+            modifier = modifier,
+        ) {
+            RoundButtonFace(icon, description, Modifier, size, filled, containerColor, shownTint, rotation, scale, interaction, null, onClick)
+        }
+    } else {
+        RoundButtonFace(icon, description, modifier, size, filled, containerColor, shownTint, rotation, scale, interaction, onLongClick, onClick)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RoundButtonFace(
+    icon: ImageVector,
+    description: String,
+    modifier: Modifier,
+    size: Dp,
+    filled: Boolean,
+    containerColor: Color,
+    tint: Color,
+    rotation: Float,
+    scale: State<Float>,
+    interaction: MutableInteractionSource,
+    onLongClick: (() -> Unit)?,
+    onClick: () -> Unit,
+) {
+    val haptics = LocalHaptics.current
     Box(
         modifier
+            .minimumInteractiveComponentSize()
             .size(size)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                scaleX = scale.value
+                scaleY = scale.value
             }
             .clip(CircleShape)
-            .then(if (filled) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier)
-            .combinedClickable(interactionSource = interaction, indication = ripple(), onLongClick = onLongClick, onClick = onClick),
+            .then(if (filled) Modifier.background(containerColor) else Modifier)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = ripple(),
+                // Compose would vibrate for a hold on its own, past the app's "Vibrate on touch".
+                hapticFeedbackEnabled = false,
+                onLongClick = onLongClick?.let { hold -> { haptics.longPress(); hold() } },
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, description, Modifier.size(size * 0.5f).rotate(rotation), tint = shownTint)
+        Icon(icon, description, Modifier.size(size * 0.5f).rotate(rotation), tint = tint)
     }
 }
 
@@ -109,8 +161,12 @@ fun StatusDot(blockIds: List<String>, statuses: Map<String, ProgramStatus>, atte
     // Keep the last color while fading out, so a dot doesn't turn black as it leaves.
     var lastColor by remember { mutableStateOf(color ?: scheme.primary) }
     if (color != null) lastColor = color
-    val shownColor by animateColorAsState(lastColor, motion(), label = "dot-color")
-    val scale by animateFloatAsState(if (color != null) 1f else 0f, motion(), label = "dot-scale")
+    val shownColor by animateColorAsState(lastColor, Motion.effects(), label = "dot-color")
+    val scale by animateFloatAsState(
+        if (color != null) 1f else 0f,
+        if (color != null) Motion.enter(Motion.MEDIUM) else Motion.exit(),
+        label = "dot-scale",
+    )
     if (scale <= 0.01f) return
     // Kept as state and read only while drawing. Read here, it recomposed every working dot on
     // every frame for as long as an agent worked.
@@ -144,9 +200,9 @@ val LocalBlockProgress = compositionLocalOf<Map<String, Int>> { emptyMap() }
 /** A thin ring around a tile, showing how far along a program is. */
 @Composable
 private fun ProgressRing(percent: Int?, size: Dp) {
-    val shown by animateFloatAsState(if (percent == null) 0f else 1f, motion(), label = "ring-alpha")
+    val shown by animateFloatAsState(if (percent == null) 0f else 1f, Motion.effects(), label = "ring-alpha")
     if (shown <= 0.01f) return
-    val sweep by animateFloatAsState(((percent ?: 0).coerceAtLeast(0)) / 100f * 360f, motion(), label = "ring-sweep")
+    val sweep by animateFloatAsState(((percent ?: 0).coerceAtLeast(0)) / 100f * 360f, Motion.move(), label = "ring-sweep")
     val indeterminate = percent == -1
     // Only a ring with no known amount spins, so only that one keeps an animation running.
     val spin = if (indeterminate) {

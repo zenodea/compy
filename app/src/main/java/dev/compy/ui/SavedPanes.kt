@@ -33,6 +33,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -255,6 +256,8 @@ private fun SavedTerminalView(app: AppState, saved: SavedTerminal, searching: Bo
     // Pinching sizes the text here and nowhere else.
     var fontSize by remember { mutableFloatStateOf(settings.fontSizeSp) }
     var view by remember { mutableStateOf<TerminalView?>(null) }
+    val haptics = LocalHaptics.current
+    val accent = MaterialTheme.colorScheme.primary.toArgb()
     var query by rememberSaveable { mutableStateOf("") }
     var total by remember { mutableIntStateOf(0) }
     var place by remember { mutableIntStateOf(-1) }
@@ -306,6 +309,7 @@ private fun SavedTerminalView(app: AppState, saved: SavedTerminal, searching: Bo
                     it.readOnly = true
                     it.fontSizeSp = fontSize
                     it.host = host
+                    it.haptics = haptics
                     it.bind(saved)
                     view = it
                 }
@@ -313,6 +317,7 @@ private fun SavedTerminalView(app: AppState, saved: SavedTerminal, searching: Bo
             update = {
                 it.fontSizeSp = fontSize
                 it.look = settings.terminalLook()
+                it.accent = accent
                 it.tag.let { tag -> if (tag !== fonts) { it.tag = fonts; it.fontsChanged() } }
             },
             onRelease = {
