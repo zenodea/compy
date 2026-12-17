@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -113,6 +112,20 @@ import dev.compy.rex.tabMoveTarget
 import dev.compy.rex.WindowView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import dev.compy.ui.common.BlockedColor
+import dev.compy.ui.common.EmptyState
+import dev.compy.ui.common.HostDialog
+import dev.compy.ui.common.LocalBlockProgress
+import dev.compy.ui.common.LocalHaptics
+import dev.compy.ui.common.Motion
+import dev.compy.ui.common.ProgramNames
+import dev.compy.ui.common.ProgramTile
+import dev.compy.ui.common.RenameDialog
+import dev.compy.ui.common.RoundButton
+import dev.compy.ui.common.StatusDot
+import dev.compy.ui.common.WindowTile
+import dev.compy.ui.common.image
+import dev.compy.ui.palette.GoToAnything
 
 private const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
 

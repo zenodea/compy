@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import dev.compy.rex.agent.TranscriptFeed
 
 /** Runs the script the Set up button runs in a real /bin/sh, with a home folder and a rex of its own. */
 class HostInstallTest {

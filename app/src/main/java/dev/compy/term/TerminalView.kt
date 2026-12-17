@@ -26,9 +26,9 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EdgeEffect
 import android.widget.OverScroller
 import dev.compy.rex.RexKey
-import dev.compy.rex.TerminalSession
-import dev.compy.rex.TerminalSource
-import dev.compy.ui.Haptics
+import dev.compy.rex.stream.TerminalSession
+import dev.compy.rex.stream.TerminalSource
+import dev.compy.ui.common.Haptics
 import dev.compy.term.GhosttyTerminal.Companion.FLAG_BOLD
 import dev.compy.term.GhosttyTerminal.Companion.FLAG_FAINT
 import dev.compy.term.GhosttyTerminal.Companion.FLAG_INVERSE

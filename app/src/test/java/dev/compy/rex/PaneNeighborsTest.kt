@@ -59,8 +59,8 @@ class PaneNeighborsTest {
         assertEquals("x", window.paneUnder(0.3f, 0.3f))
         // Past the floating pane, and under a minimized one, the layout's pane is what is there.
         assertEquals("c", window.paneUnder(0.75f, 0.75f))
-        assertEquals(listOf("a", "b", "c", "x"), dev.compy.ui.mapPanes(window).map { it.blockId })
-        assertEquals(listOf(false, false, false, true), dev.compy.ui.mapPanes(window).map { it.floating })
+        assertEquals(listOf("a", "b", "c", "x"), dev.compy.ui.workspace.mapPanes(window).map { it.blockId })
+        assertEquals(listOf(false, false, false, true), dev.compy.ui.workspace.mapPanes(window).map { it.floating })
     }
 
     private val tabs = SessionView(1, "s", "", "w2", listOf("w1", "w2", "w3").map { WindowView(it, "", null, null, emptyList()) })

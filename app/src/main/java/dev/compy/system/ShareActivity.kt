@@ -39,9 +39,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.AppState
 import dev.compy.CompyApp
 import dev.compy.rex.ServerConnection
-import dev.compy.rex.UploadFile
+import dev.compy.rex.files.UploadFile
 import dev.compy.rex.WindowView
-import dev.compy.ui.CompyTheme
+import dev.compy.ui.common.CompyTheme
 import dev.compy.ui.HideFromScreenshots
 import dev.compy.ui.LockScreen
 import dev.compy.ui.rememberCanLock

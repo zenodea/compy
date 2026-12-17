@@ -1,6 +1,6 @@
 package dev.compy.term
 
-import dev.compy.rex.SavedTerminal
+import dev.compy.rex.stream.SavedTerminal
 
 /**
  * A terminal's whole text, scrollback and screen, read once into memory for copy mode to move

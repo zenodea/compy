@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import dev.compy.rex.files.detail
 
 /** The prompts here are the ones a Rex server (0.1.0-snapshot.2588) sent for `rex.ui.pick` and `rex.ui.input`. */
 class ClientPromptTest {

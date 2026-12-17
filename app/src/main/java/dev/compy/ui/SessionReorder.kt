@@ -30,6 +30,9 @@ import dev.compy.rex.ServerConnection
 import dev.compy.rex.SessionSummary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import dev.compy.ui.common.LocalHaptics
+import dev.compy.ui.common.Motion
+import dev.compy.ui.workspace.moved
 
 /** Where one session's rows are in the list on screen, from the top of its name to the end of its last row. */
 internal data class SessionSlot(val id: String, val top: Float, val bottom: Float)

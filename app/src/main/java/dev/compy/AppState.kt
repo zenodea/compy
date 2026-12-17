@@ -17,9 +17,9 @@ import dev.compy.data.SavedTheme
 import dev.compy.data.Settings
 import dev.compy.data.SettingsStore
 import dev.compy.rex.ConnectionState
-import dev.compy.rex.FetchProgress
-import dev.compy.rex.keptText
-import dev.compy.rex.summary
+import dev.compy.rex.files.FetchProgress
+import dev.compy.rex.files.keptText
+import dev.compy.rex.files.summary
 import dev.compy.system.DownloadsSink
 import dev.compy.rex.ServerConfig
 import dev.compy.rex.SshAddress
@@ -33,7 +33,7 @@ import dev.compy.system.Shortcuts
 import dev.compy.system.StatusPublisher
 import dev.compy.system.WatchService
 import dev.compy.rex.ServerConnection
-import dev.compy.rex.TerminalColors
+import dev.compy.rex.stream.TerminalColors
 import dev.compy.term.TerminalFonts
 import dev.compy.term.terminalThemeId
 import kotlinx.coroutines.CancellationException
@@ -141,7 +141,7 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
                     ?: dev.compy.term.Themes.ENGINE_DEFAULT
             }
             "material" -> null
-            else -> dev.compy.ui.TerminalThemes.fixedColors(s, dark)
+            else -> dev.compy.ui.common.TerminalThemes.fixedColors(s, dark)
         }
     }.stateIn(scope, SharingStarted.Eagerly, null)
 

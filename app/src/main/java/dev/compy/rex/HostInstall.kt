@@ -18,6 +18,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import dev.compy.rex.files.detail
 
 /**
  * Sets the computer running Rex up for agent chat with one tap: it runs [hostInstallScript] there

@@ -69,6 +69,16 @@ import dev.compy.rex.ProgramStatus
 import dev.compy.rex.ServerConnection
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import dev.compy.ui.common.BlockedColor
+import dev.compy.ui.common.EmptyState
+import dev.compy.ui.common.HostHeading
+import dev.compy.ui.common.LocalHaptics
+import dev.compy.ui.common.Motion
+import dev.compy.ui.common.PredictiveBackSurface
+import dev.compy.ui.common.ProgramNames
+import dev.compy.ui.common.ProgramTile
+import dev.compy.ui.common.RoundButton
+import dev.compy.ui.common.StatusDot
 
 /** The board's columns, in the order they stand side by side. */
 enum class BoardColumn(val title: String, val empty: String, val hint: String) {

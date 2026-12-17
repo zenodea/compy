@@ -1,10 +1,10 @@
 package dev.compy.live
 
-import dev.compy.rex.FetchFile
-import dev.compy.rex.FetchProgress
-import dev.compy.rex.FetchSink
+import dev.compy.rex.files.FetchFile
+import dev.compy.rex.files.FetchProgress
+import dev.compy.rex.files.FetchSink
 import dev.compy.rex.RexError
-import dev.compy.rex.fetchPath
+import dev.compy.rex.files.fetchPath
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals

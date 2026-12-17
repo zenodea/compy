@@ -2,7 +2,7 @@ package dev.compy.live
 
 import dev.compy.rex.COMPY_KEYS
 import dev.compy.rex.DeclaredActions
-import dev.compy.rex.FileDownload
+import dev.compy.rex.files.FileDownload
 import dev.compy.rex.RexControl
 import dev.compy.rex.SideControl
 import kotlinx.coroutines.runBlocking

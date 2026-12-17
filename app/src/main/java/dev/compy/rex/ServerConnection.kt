@@ -29,6 +29,16 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
+import dev.compy.rex.agent.ChatImage
+import dev.compy.rex.files.FetchProgress
+import dev.compy.rex.files.FetchSink
+import dev.compy.rex.files.Fetched
+import dev.compy.rex.files.UploadFile
+import dev.compy.rex.files.UploadStream
+import dev.compy.rex.files.fetchPath
+import dev.compy.rex.files.listDir
+import dev.compy.rex.stream.TerminalColors
+import dev.compy.rex.stream.TerminalSession
 
 sealed interface ConnectionState {
     data object Connecting : ConnectionState

@@ -8,10 +8,10 @@ import androidx.compose.runtime.getValue
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.ui.CompyRoot
-import dev.compy.ui.CompyTheme
+import dev.compy.ui.common.CompyTheme
 import dev.compy.ui.HideFromScreenshots
-import dev.compy.ui.MatchLaunchScreen
-import dev.compy.ui.InsertPickers
+import dev.compy.ui.common.MatchLaunchScreen
+import dev.compy.ui.insert.InsertPickers
 
 class MainActivity : FragmentActivity() {
     private val state get() = (application as CompyApp).state

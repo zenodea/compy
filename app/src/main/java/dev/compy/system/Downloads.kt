@@ -6,8 +6,8 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
-import dev.compy.rex.FetchFile
-import dev.compy.rex.FetchSink
+import dev.compy.rex.files.FetchFile
+import dev.compy.rex.files.FetchSink
 import java.io.IOException
 import java.io.OutputStream
 

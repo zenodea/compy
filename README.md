@@ -114,14 +114,26 @@ says what it needs. Never point them at a server you work in.
 | Path | What it holds |
 |---|---|
 | `app/src/main/java/dev/compy/` | Where the app starts, and the state its screens share |
-| `…/ui/` | The session list, the workspace and its panes, agent chat, the command palette, the key bar, settings and themes |
-| `…/term/` | The terminal view, the terminal model on libghostty-vt, keys, links, fonts |
-| `…/rex/` | The Rex protocol: control connection, terminal streams, layout model, uploads and downloads, port forwards, SSH tunnels, key bindings, agent transcripts |
+| `…/ui/` | The app's frame and its single screens: the session list, the agent board, saved panes, adding a server |
+| `…/ui/workspace/` | The workspace: panes, splits and floating panes, the top bar, tabs, and what a pane's actions do |
+| `…/ui/chat/` | Agent chat: the conversation, its pictures and its Markdown |
+| `…/ui/keybar/` | The key bar and its editor |
+| `…/ui/palette/` | The command palette and Go to Anything |
+| `…/ui/settings/` | Settings |
+| `…/ui/files/` | Files on the host: previews and the folder browser |
+| `…/ui/insert/` | Photos and files sent from the phone: the pickers, what is attached, upload progress |
+| `…/ui/common/` | Parts every screen uses: buttons and dialogs, the app's colors, program icons, motion |
+| `…/term/` | The terminal view, the terminal model on libghostty-vt, keys, links and paths, copy mode, themes, fonts |
+| `…/rex/` | The Rex protocol: the control connection, the layout model, keys and shortcuts, the actions Rex asks for, port forwarding, SSH |
+| `…/rex/stream/` | A pane's live terminal stream |
+| `…/rex/agent/` | Agent transcripts, read for chat |
+| `…/rex/files/` | Uploads, downloads and folder listings on the host |
 | `…/system/` | What runs outside the app's screens: alerts, the background connection, the widget, the tile, sharing, app icons and shortcuts |
-| `…/data/` | Settings |
+| `…/data/` | Settings and saved panes, as kept on the phone |
 | `app/src/main/cpp/` | The bridge from Kotlin to libghostty-vt |
-| `app/src/main/assets/` | Bundled fonts and program icons |
-| `rex/compy.lua` | The Rex actions agent chat needs on the host |
+| `app/src/main/assets/` | Bundled fonts, and the credits for the program icons |
+| `app/src/test/` | Unit tests, in the same folders as the code they test |
+| `rex/` | What runs on the host, bundled into the app: `compy.lua` for agent chat, `prompt-marks.sh` for prompt jumps |
 | `scripts/` | The libghostty-vt build, and generators for the app and program icons |
 | `fastlane/` | The store listing and changelogs |
 | `docs/` | How to release, and these screenshots |

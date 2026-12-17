@@ -4,7 +4,7 @@ import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.res.Configuration
 import dev.compy.data.Settings
-import dev.compy.rex.TerminalColors
+import dev.compy.rex.stream.TerminalColors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow

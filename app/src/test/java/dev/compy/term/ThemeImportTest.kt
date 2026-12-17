@@ -209,7 +209,7 @@ $body
         assertTrue(found != null)
         val colors = found!!.colors
         assertEquals(0xFFFF5555.toInt(), colors.palette!![1])
-        assertEquals(dev.compy.rex.TerminalColors.BUILTIN_PALETTE[2], colors.palette!![2])
+        assertEquals(dev.compy.rex.stream.TerminalColors.BUILTIN_PALETTE[2], colors.palette!![2])
         assertEquals("dark", colors.scheme)
         assertEquals(0xFF44475A.toInt(), colors.selectionBackground)
     }

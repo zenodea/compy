@@ -14,16 +14,16 @@ What Renux gained between 2026-11-17 and 2026-12-01, and Compy has now.
 
 | Gap | What Compy does now | Where |
 |---|---|---|
-| A host has a name and an icon | **Name and icon** in a server's menu: the name, and one of the same twelve icons, saved under the names Renux uses. The icon shows in the sidebar and on the agent board | `data/Settings.kt` (`HostIcon`), `ui/HostIcons.kt` |
+| A host has a name and an icon | **Name and icon** in a server's menu: the name, and one of the same twelve icons, saved under the names Renux uses. The icon shows in the sidebar and on the agent board | `data/Settings.kt` (`HostIcon`), `ui/common/HostIcons.kt` |
 | Reorder hosts | **Move up** and **Move down** in a server's menu. The order is the order everywhere | `AppState.moveServer` |
 | Group the agent board by host | **By host** beside **All** and **By session**, shown with more than one server. Each group is under its host's icon and name | `ui/AgentBoard.kt`, `Settings.boardGroup` |
 | A card of a window's panes | Hold a window in the sidebar: its name, how many panes, and each pane with its program, its folder or what it says, and its state in a word. A tap goes to that pane | `ui/Sidebar.kt` (`WindowPanes`) |
-| Questions a Rex action asks (`rex.ui.pick`, `rex.ui.input`) | A sheet over any screen: text to type, one to pick, several to tick, or pick one or type something else. Typing narrows the list. Closing it answers "cancelled". Answered on another device, it closes here | `rex/ClientPrompt.kt`, `ui/PromptSheet.kt` |
+| Questions a Rex action asks (`rex.ui.pick`, `rex.ui.input`) | A sheet over any screen: text to type, one to pick, several to tick, or pick one or type something else. Typing narrows the list. Closing it answers "cancelled". Answered on another device, it closes here | `rex/ClientPrompt.kt`, `ui/workspace/PromptSheet.kt` |
 | Rex API 17 on the main connection | Was 11. Every message Compy reads has the same shape at both, compared on a live server; 17 only adds the questions above | `RexControl.API_REVISION` |
-| Save a previewed file | **Save to phone** in a file's sheet saves it to the phone's Downloads | `ui/PaneFiles.kt` (`save`) |
+| Save a previewed file | **Save to phone** in a file's sheet saves it to the phone's Downloads | `ui/files/PaneFiles.kt` (`save`) |
 | An underline's own color (SGR 58) | Drawn in it, so an editor's red wave under an error is red. The five styles were already drawn | `cpp/compyterm.c`, `term/UnderlineColor.kt` |
 | All Powerline separators | U+E0B4 to U+E0BF too: half circles, corner triangles and their lines | `term/BoxDrawing.kt` |
-| Close Session in the palette | **End session…**, which asks first | `ui/CommandPalette.kt` |
+| Close Session in the palette | **End session…**, which asks first | `ui/palette/CommandPalette.kt` |
 
 Differences from Renux in how these work:
 
@@ -42,7 +42,7 @@ Differences from Renux in how these work:
 | Renux's built-in keys | `ctrl+shift+c` and `ctrl+shift+v` copy and paste, `ctrl+=` `ctrl+-` `ctrl+0` size the text, `ctrl+shift+f` finds, `ctrl+shift+space` starts copy mode | `WorkspaceController.OWN_KEYS` |
 | `pane.resize`, `pane.balance`, `client.mode.enter`, `client.mode.exit` | Carried out, with Renux's arithmetic | `rex/PaneNeighbors.kt` |
 | Copy mode | A copy of the pane that holds still, a cursor moved with Vim's keys, character, line and block selections, search, `y` to copy. Every key in Renux's table, checked by Renux's own tests. From the palette, `ctrl+shift+space`, or the `pane.copy_mode.` actions | `term/CopyMode.kt`, `term/CopySession.kt` |
-| Download a folder, or a file of any size | **Save to phone** in a file's sheet streams one file whatever its size. The download button in the folder browser streams the folder shown with everything in it, and its progress, with a cross to stop it, shows over any screen just above the keys and tabs | `rex/FileFetch.kt`, `system/Downloads.kt`, `ui/TransferCard.kt` |
+| Download a folder, or a file of any size | **Save to phone** in a file's sheet streams one file whatever its size. The download button in the folder browser streams the folder shown with everything in it, and its progress, with a cross to stop it, shows over any screen just above the keys and tabs | `rex/files/FileFetch.kt`, `system/Downloads.kt`, `ui/common/TransferCard.kt` |
 | Port forwarding | A tap on a `localhost` link in a pane forwards the port and opens it in the phone's browser. **Forward a port…** lists what the pane's programs listen on, takes a typed port or link, and lists the forwards open, each with **Close** | `rex/PortForward.kt`, `ui/PortsSheet.kt` |
 | SSH hosts | Add a server as `user@host` or `ssh://user@host:port[/socket]`. Compy signs in with a key of its own, shown to copy into `authorized_keys`, and asks before trusting a host's key | `rex/Ssh.kt`, `system/SshKeys.kt` |
 | Mute a tab | **Mute** when a window is held in the sidebar, in the palette, and as `client.tab.mute`: no alert, notification or bell from it until Compy is closed | `ServerConnection.toggleMuted` |
@@ -69,16 +69,16 @@ Differences from Renux in how these work:
 ### Closed on 2026-12-17
 
 When the 0.2.22 release line and the renux parity work were joined, the release line's file
-preview (`ui/FilePeek.kt`) and folder browser (`ui/Navigator.kt`) were left with nothing opening
+preview (`ui/FilePeek.kt`) and folder browser (`ui/palette/Navigator.kt`) were left with nothing opening
 them. What only they could do now lives in the file sheet and folder browser everyone uses, and
 they are gone.
 
 | Gap | What Compy does now | Where |
 |---|---|---|
-| Turn the pages of a PDF in the preview | The file sheet shows a PDF a page at a time, as wide as the sheet, with previous and next buttons, a sideways swipe and "Page 2 of 14". A PDF of up to 40 MB is fetched for it, and a larger one says so | `ui/PdfPreview.kt`, `PaneFiles.pdfPreview` |
-| Download a folder | The folder browser's download button, for the folder shown, also when a path tapped in a pane turns out to be a folder | `ui/FolderBrowser.kt` |
-| Recent folders | Recorded on **Go to this folder**, and on typing a path, as the folder it is in. The newest twelve are kept | `ui/RecentFolders.kt` |
-| Open in editor | The new pane is started running the editor, through the person's own shell, instead of having the command typed into a shell that might not be ready. Under nushell the typed command was dropped | `ui/EditorLaunch.kt` |
+| Turn the pages of a PDF in the preview | The file sheet shows a PDF a page at a time, as wide as the sheet, with previous and next buttons, a sideways swipe and "Page 2 of 14". A PDF of up to 40 MB is fetched for it, and a larger one says so | `ui/files/PdfPreview.kt`, `PaneFiles.pdfPreview` |
+| Download a folder | The folder browser's download button, for the folder shown, also when a path tapped in a pane turns out to be a folder | `ui/files/FolderBrowser.kt` |
+| Recent folders | Recorded on **Go to this folder**, and on typing a path, as the folder it is in. The newest twelve are kept | `ui/files/RecentFolders.kt` |
+| Open in editor | The new pane is started running the editor, through the person's own shell, instead of having the command typed into a shell that might not be ready. Under nushell the typed command was dropped | `ui/files/EditorLaunch.kt` |
 
 Differences from Renux in how these work:
 
@@ -95,15 +95,15 @@ Differences from Renux in how these work:
 
 | Gap | What Compy does now | Where |
 |---|---|---|
-| Rex asks the client to carry out an action | Carries out about 70 of them: tabs, panes, find, text size, prompt jumps, page scrolling, the palette, the overview, sessions. Before, only `session.select` | `rex/ClientActions.kt`, `ui/ClientPerformer.kt` |
-| File peek | A file link a program prints opens the file's sheet when tapped. Any path on screen: hold it, then **Preview file**. Shows text with the named line marked, a picture, or a PDF a page at a time. **Open in editor** starts the editor in a new pane beside it | `rex/FileDownload.kt`, `term/TerminalPaths.kt`, `ui/FileSheet.kt`, `ui/PdfPreview.kt`, `ui/EditorLaunch.kt` |
+| Rex asks the client to carry out an action | Carries out about 70 of them: tabs, panes, find, text size, prompt jumps, page scrolling, the palette, the overview, sessions. Before, only `session.select` | `rex/ClientActions.kt`, `ui/workspace/ClientPerformer.kt` |
+| File peek | A file link a program prints opens the file's sheet when tapped. Any path on screen: hold it, then **Preview file**. Shows text with the named line marked, a picture, or a PDF a page at a time. **Open in editor** starts the editor in a new pane beside it | `rex/files/FileDownload.kt`, `term/TerminalPaths.kt`, `ui/files/FileSheet.kt`, `ui/files/PdfPreview.kt`, `ui/files/EditorLaunch.kt` |
 | New panes start in the right folder | A split, window or floating pane starts in the folder of the pane it came from | `ServerConnection.shellIn` |
-| Go to Directory, Insert Path, recent folders | A folder browser on the host, in the palette as **Go to directory…**, **Insert path…** and **Open file…**. The folders gone to or typed lately are at its top | `ui/FolderBrowser.kt`, `ui/RecentFolders.kt` |
-| Go to Anything | One search over every session, window and pane on every server. From a session, a search also finds recent folders | `ui/GoToAnything.kt`, `ui/GoToRanking.kt` |
-| Reorder sessions and windows | Hold a session's name or a window in the list, or a tab, to move it | `ui/Sidebar.kt`, `ui/Workspace.kt` |
+| Go to Directory, Insert Path, recent folders | A folder browser on the host, in the palette as **Go to directory…**, **Insert path…** and **Open file…**. The folders gone to or typed lately are at its top | `ui/files/FolderBrowser.kt`, `ui/files/RecentFolders.kt` |
+| Go to Anything | One search over every session, window and pane on every server. From a session, a search also finds recent folders | `ui/palette/GoToAnything.kt`, `ui/palette/GoToRanking.kt` |
+| Reorder sessions and windows | Hold a session's name or a window in the list, or a tab, to move it | `ui/Sidebar.kt`, `ui/workspace/Workspace.kt` |
 | Move a pane to an existing window | **Move to window…** in the pane menu and the palette | `WorkspaceController.moveToWindow` |
 | Rename a pane | **Rename pane** in the pane menu and the palette | `ServerConnection.renameBlock` |
-| Close other panes | In the palette | `ui/CommandPalette.kt` |
+| Close other panes | In the palette | `ui/palette/CommandPalette.kt` |
 | Rounded selection | A selection is one shape with every corner rounded, filled once, so its lines meet with no seam | `term/SelectionShape.kt`, `TerminalView.drawSelection` |
 | Sextant block characters | U+1FB00 to U+1FB3B are drawn by Compy, on whole pixels | `term/BoxDrawing.kt` |
 | Clipboard pictures and files | Paste sends a copied picture or file to the pane's machine, and Rex types its path | `WorkspaceController.pasteClipboard` |
@@ -153,7 +153,7 @@ Differences from Renux in how these work:
 | Select All in Pane, copy on select | Neither |
 | Copied text lifts off the pane with a glint | No animation |
 | Cell backgrounds filled as one shape per color, on the screen's pixels | Each row fills its own. Even at normal size; may show seams in a pane drawn scaled (pinched, or keeping another device's size) |
-| Visual bell | A haptic tick only (`ui/Workspace.kt`) |
+| Visual bell | A haptic tick only (`ui/workspace/Workspace.kt`) |
 | Custom themes: make, edit, import; a light and a dark theme that follow the system | Nine fixed color choices, one of them "match the host" |
 | Settings for font smoothing, bold and italic style, blink interval, cursor text color, selection colors, padding and its color, a generated 256-color palette, cursor in inactive panes | None of these. Padding is a fixed 8dp |
 | Trusted link schemes, such as `vscode://` | No |

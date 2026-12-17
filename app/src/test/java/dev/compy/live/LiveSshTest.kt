@@ -1,14 +1,14 @@
 package dev.compy.live
 
-import dev.compy.rex.FetchFile
-import dev.compy.rex.FetchSink
+import dev.compy.rex.files.FetchFile
+import dev.compy.rex.files.FetchSink
 import dev.compy.rex.RexControl
 import dev.compy.rex.RexError
 import dev.compy.rex.SshAddress
 import dev.compy.rex.SshHostKey
 import dev.compy.rex.SshKeyPair
 import dev.compy.rex.SshTunnel
-import dev.compy.rex.fetchPath
+import dev.compy.rex.files.fetchPath
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
