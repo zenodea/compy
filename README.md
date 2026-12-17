@@ -20,19 +20,25 @@ or a tablet, with live terminals drawn through libghostty-vt.
   list, and mute a window whose alerts you don't need.
 - **A keyboard works as it does on a computer.** With one attached, the keys your Rex config
   binds do the same here: single keys, sequences such as `ctrl+a` then `c`, and modes. Copy mode
-  selects with Vim's keys.
+  selects with Vim's keys, or by touch from a bar at the foot of the pane.
+- **One pane at a time.** Tap with two fingers to give a pane the whole screen, swipe with two
+  fingers to the pane beside it, and use the small map in the corner to jump to another.
 - **The host's web pages and files.** A tap on a `localhost` link forwards that port to the phone
   and opens it. A tap on a file a program prints shows it: its text at the line named, a picture,
   or a PDF page by page, to save, share or open in your editor in a pane beside it. Browse the
   host's folders, with the ones you used lately at the top, and download a whole folder.
-- **Fast terminals.** Text is drawn with libghostty-vt, with scrollback, find, links and your own
-  font. A key bar and a command palette make them usable by touch.
+- **Fast terminals.** Text is drawn with libghostty-vt, with scrollback, find, links, pictures
+  a program shows with the kitty graphics protocol, and your own font. Pick from thirty-one
+  themes, each with a dark and a light side, or match the host's colors. A key bar and a command
+  palette make them usable by touch.
 - **An eye on your agents.** The Activity view sorts every pane into Needs you, Errors, Working,
   Finished and Quiet. Compy tells you when an agent needs you, finishes or fails, and you can
   reply from the notification. A widget and a Quick Settings tile show the same.
 - **Agents as a chat.** Read a Claude Code pane as a conversation instead of a terminal, and type
   back. It needs a one-time [setup on the host](#agent-chat), which takes one tap.
-- **Files from other apps.** Share files or text to Compy and they go to the pane you pick.
+- **Photos and files from the phone.** Insert a photo, a picture from the camera or a file into
+  a pane or a chat message: it is sent to the pane's computer and its path is typed for you.
+  Share files or text to Compy from another app and they go to the pane you pick.
 - **Private.** No telemetry, a biometric lock, and optional screenshot blocking.
 
 | An agent's conversation as a chat | The Activity view | Alerts, and the tile |
