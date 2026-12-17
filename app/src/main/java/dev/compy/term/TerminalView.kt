@@ -198,11 +198,12 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     private var chars = CharArray(512)
 
     // Pictures a program drew, as of the frame held here, and their bitmaps while they are on screen.
-    private val images = IntArray(GhosttyTerminal.IMAGE_INTS * GhosttyTerminal.MAX_IMAGES)
+    private var images = IntArray(0)
     private var imageCount = 0
-    private val bitmaps = HashMap<Long, android.graphics.Bitmap>()
+    /** True when one of them goes under the text, which changes the order the rows are drawn in. */
+    private var imagesUnderText = false
+    private val pictures = HashMap<Long, GhosttyTerminal.Picture>()
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val imageSource = android.graphics.Rect()
 
     /** Keeps text clear of the pane's rounded corners. */
     private val padding = Math.round(8 * density).toFloat()
@@ -460,8 +461,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                 if (cells.size < needed) cells = IntArray(needed)
                 terminal.cells.copyInto(cells, 0, 0, min(needed, terminal.cells.size))
                 terminal.extras.copyInto(extras, 0, 0, meta[GhosttyTerminal.META_EXTRAS_LEN])
-                imageCount = terminal.imageCount
-                terminal.images.copyInto(images, 0, 0, imageCount * GhosttyTerminal.IMAGE_INTS)
+                takeImages(terminal)
                 loadImages(terminal)
                 haveFrame = true
             }
@@ -546,10 +546,18 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         canvas.save()
         canvas.translate(originX, originY)
         canvas.scale(s, s)
-        drawImages(canvas, above = false)
-        drawRows(canvas, cols, rows, defaultFg, defaultBg)
+        // A picture under the text goes over the cells' own backgrounds, so those are drawn for
+        // every row first. With no such picture each row keeps its background in its recording.
+        drawImages(canvas, IMAGE_UNDER_ALL)
+        if (imagesUnderText) {
+            drawRows(canvas, cols, rows, defaultFg, defaultBg, ROW_BACKGROUNDS)
+            drawImages(canvas, IMAGE_UNDER_TEXT)
+            drawRows(canvas, cols, rows, defaultFg, defaultBg, ROW_TEXT)
+        } else {
+            drawRows(canvas, cols, rows, defaultFg, defaultBg, ROW_BACKGROUNDS or ROW_TEXT)
+        }
+        drawImages(canvas, IMAGE_OVER_TEXT)
         canvas.translate(0f, scrollFrac)
-        drawImages(canvas, above = true)
         drawLinks(canvas, defaultFg)
         if (searchActive) drawSearchHighlights(canvas, terminal, cols)
         drawCursor(canvas, cols, rows, defaultFg, defaultBg)
@@ -608,50 +616,114 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     private fun imageKey(at: Int) = (images[at].toLong() shl 32) or (images[at + 1].toLong() and 0xFFFFFFFFL)
 
     /**
+     * Copies the terminal's pictures, joining the pieces of one that sit side by side. A program
+     * that places a picture with placeholder characters gets it back as a piece for each cell, so
+     * a preview is hundreds of pieces; joined, it is one for each row and they share no edges
+     * across which a line of the background could show.
+     */
+    private fun takeImages(terminal: GhosttyTerminal) {
+        val ints = GhosttyTerminal.IMAGE_INTS
+        val count = terminal.imageCount
+        if (images.size < count * ints) images = IntArray(count * ints)
+        val source = terminal.images
+        val theirW = meta[GhosttyTerminal.META_CELL_W]
+        // By stack, then picture, then place, so the pieces of a row follow each other.
+        val order = if (count < 2) null else (0 until count).sortedWith(
+            compareBy<Int> { source[it * ints + 2] }.thenBy { source[it * ints + 13] }.thenBy { source[it * ints] }
+                .thenBy { source[it * ints + 1] }.thenBy { source[it * ints + 4] }.thenBy { source[it * ints + 3] },
+        )
+        var n = 0
+        var under = false
+        for (k in 0 until count) {
+            val from = (order?.get(k) ?: k) * ints
+            if (source[from + 2] == IMAGE_UNDER_TEXT) under = true
+            val last = (n - 1) * ints
+            val joins = n > 0 && theirW > 0 &&
+                images[last] == source[from] && images[last + 1] == source[from + 1] &&
+                images[last + 2] == source[from + 2] && images[last + 13] == source[from + 13] &&
+                images[last + 4] == source[from + 4] && images[last + 6] == source[from + 6] &&
+                images[last + 8] == source[from + 8] && images[last + 10] == source[from + 10] &&
+                images[last + 12] == source[from + 12] &&
+                images[last + 3] * theirW + images[last + 5] + images[last + 7] == source[from + 3] * theirW + source[from + 5] &&
+                images[last + 9] + images[last + 11] == source[from + 9]
+            if (joins) {
+                images[last + 7] += source[from + 7]
+                images[last + 11] += source[from + 11]
+            } else {
+                source.copyInto(images, n * ints, from, from + ints)
+                n++
+            }
+        }
+        imageCount = n
+        if (under != imagesUnderText) {
+            imagesUnderText = under
+            // Rows are recorded with or without their backgrounds, so they are all recorded again.
+            styleGeneration++
+        }
+    }
+
+    /**
      * Makes bitmaps for pictures that came on screen and drops those that left, so a program
      * redrawing a picture over and over doesn't pile them up. Called while the terminal is held,
      * since the pixels are read out of it.
      */
     private fun loadImages(terminal: GhosttyTerminal) {
-        if (imageCount == 0 && bitmaps.isEmpty()) return
-        val shown = HashSet<Long>(imageCount)
+        if (imageCount == 0 && pictures.isEmpty()) return
+        val shown = HashSet<Long>()
         for (i in 0 until imageCount) {
             val at = i * GhosttyTerminal.IMAGE_INTS
             val key = imageKey(at)
-            shown += key
-            if (key !in bitmaps) terminal.imageBitmap(images[at])?.let { bitmaps[key] = it }
+            if (!shown.add(key) || key in pictures) continue
+            // Never fatal: a picture there is no memory for is left out, and the text still shows.
+            try {
+                terminal.picture(images[at])?.let { pictures[key] = it }
+            } catch (_: OutOfMemoryError) {
+            }
         }
-        val gone = bitmaps.keys.filter { it !in shown }
-        for (key in gone) bitmaps.remove(key)?.recycle()
+        val gone = pictures.keys.filter { it !in shown }
+        for (key in gone) pictures.remove(key)?.bitmap?.recycle()
     }
 
     private fun dropImages() {
-        for (bitmap in bitmaps.values) bitmap.recycle()
-        bitmaps.clear()
+        for (picture in pictures.values) picture.bitmap.recycle()
+        pictures.clear()
         imageCount = 0
     }
 
     /**
-     * Draws the pictures that sit under the text, or the ones over it. A picture's place and size
-     * are in pixels of the terminal as it was sized, so they are scaled to this view's cells.
+     * Draws the pictures of one layer: under everything, under the text, or over it. A picture's
+     * place and size are in pixels of the terminal as it was sized, so they are scaled to this
+     * view's cells, and each edge is moved onto a whole pixel so two pieces that meet share it.
      */
-    private fun drawImages(canvas: Canvas, above: Boolean) {
+    private fun drawImages(canvas: Canvas, layer: Int) {
         if (imageCount == 0) return
         val theirW = meta[GhosttyTerminal.META_CELL_W]
         val theirH = meta[GhosttyTerminal.META_CELL_H]
         val kx = if (theirW > 0) cellW / theirW else 1f
         val ky = if (theirH > 0) cellH / theirH else 1f
-        // The first pass runs before the rows are moved down by a part row; the second after.
-        val shift = if (above) 0f else scrollFrac
         for (i in 0 until imageCount) {
             val at = i * GhosttyTerminal.IMAGE_INTS
-            if ((images[at + 2] != 0) != above) continue
-            val bitmap = bitmaps[imageKey(at)] ?: continue
-            val left = images[at + 3] * cellW + images[at + 5] * kx
-            val top = images[at + 4] * cellH + images[at + 6] * ky + shift
-            imageSource.set(images[at + 9], images[at + 10], images[at + 9] + images[at + 11], images[at + 10] + images[at + 12])
-            rect.set(left, top, left + images[at + 7] * kx, top + images[at + 8] * ky)
-            canvas.drawBitmap(bitmap, imageSource, rect, bitmapPaint)
+            if (images[at + 2] != layer) continue
+            val picture = pictures[imageKey(at)] ?: continue
+            val left = Math.round(images[at + 3] * cellW + images[at + 5] * kx).toFloat()
+            val top = Math.round(images[at + 4] * cellH + images[at + 6] * ky) + scrollFrac
+            val right = Math.round(images[at + 3] * cellW + (images[at + 5] + images[at + 7]) * kx).toFloat()
+            val bottom = Math.round(images[at + 4] * cellH + (images[at + 6] + images[at + 8]) * ky) + scrollFrac
+            if (right <= left || bottom <= top) continue
+            // The part shown fills that place, which says how large the whole picture is drawn.
+            val scaleX = (right - left) / images[at + 11]
+            val scaleY = (bottom - top) / images[at + 12]
+            val bitmap = picture.bitmap
+            val originLeft = left - images[at + 9] * scaleX
+            val originTop = top - images[at + 10] * scaleY
+            rect.set(
+                originLeft, originTop,
+                originLeft + bitmap.width * picture.shrink * scaleX, originTop + bitmap.height * picture.shrink * scaleY,
+            )
+            canvas.save()
+            canvas.clipRect(left, top, right, bottom)
+            canvas.drawBitmap(bitmap, null, rect, bitmapPaint)
+            canvas.restore()
         }
     }
 
@@ -664,7 +736,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
      * history. Each row is kept as a recording and only made again when its contents change, so a
      * keystroke lays out one row and scrolling lays out only the row that comes into view.
      */
-    private fun drawRows(canvas: Canvas, cols: Int, rows: Int, defaultFg: Int, defaultBg: Int) {
+    private fun drawRows(canvas: Canvas, cols: Int, rows: Int, defaultFg: Int, defaultBg: Int, parts: Int) {
         val gap = max(0f, originY - (padTop - panY)) / drawScale
         val wanted = ceil((gap + scrollFrac) / cellH).toInt()
         val first = -min(wanted, meta[GhosttyTerminal.META_ABOVE])
@@ -674,7 +746,19 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                 if (rowHash(row, cols, defaultFg, defaultBg) == 0L) continue
                 canvas.save()
                 canvas.translate(0f, y * cellH + scrollFrac)
-                drawRow(canvas, row, cols, defaultFg, defaultBg)
+                drawRow(canvas, row, cols, defaultFg, defaultBg, parts)
+                canvas.restore()
+            }
+            return
+        }
+        // Backgrounds by themselves are a few rectangles a row, drawn as they are; the recordings
+        // are for the text, which is what costs to lay out.
+        if (parts == ROW_BACKGROUNDS) {
+            for (y in first until rows) {
+                val row = if (y < 0) rows - 1 - y else y
+                canvas.save()
+                canvas.translate(0f, y * cellH + scrollFrac)
+                drawRow(canvas, row, cols, defaultFg, defaultBg, parts)
                 canvas.restore()
             }
             return
@@ -691,7 +775,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                 node.setPosition(0, 0, ceil(cols * cellW).toInt(), cellH.toInt())
                 val recording = node.beginRecording()
                 try {
-                    drawRow(recording, row, cols, defaultFg, defaultBg)
+                    drawRow(recording, row, cols, defaultFg, defaultBg, parts)
                 } finally {
                     node.endRecording()
                 }
@@ -718,9 +802,9 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         mix(defaultFg)
         mix(defaultBg)
         var empty = true
-        val from = row * cols * 4
+        val from = row * cols * CELL
         var i = from
-        val to = from + cols * 4
+        val to = from + cols * CELL
         while (i < to) {
             val cp = cells[i]
             val flags = cells[i + 3]
@@ -729,29 +813,30 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             mix(cells[i + 1])
             mix(cells[i + 2])
             mix(flags)
+            mix(cells[i + 4])
             if (cp < 0) {
                 val at = -cp - 1
                 for (k in 1..extras[at]) mix(extras[at + k])
             }
-            i += 4
+            i += CELL
         }
         if (empty) return 0L
         return if (h == 0L) 1L else h
     }
 
     /** Draws one row with its top at 0. [row] counts from the top of the frame. */
-    private fun drawRow(canvas: Canvas, row: Int, cols: Int, defaultFg: Int, defaultBg: Int) {
-        val rowOffset = row * cols * 4
+    private fun drawRow(canvas: Canvas, row: Int, cols: Int, defaultFg: Int, defaultBg: Int, parts: Int) {
+        val rowOffset = row * cols * CELL
         // Backgrounds first, so wide glyphs and overhangs aren't clipped by the next cell.
-        var x = 0
+        var x = if (parts and ROW_BACKGROUNDS != 0) 0 else cols
         while (x < cols) {
-            val i = rowOffset + x * 4
+            val i = rowOffset + x * CELL
             val flags = cells[i + 3]
             val bg = effectiveBg(cells[i + 1], cells[i + 2], flags, defaultFg, defaultBg)
             if (bg != defaultBg) {
                 var end = x + 1
                 while (end < cols) {
-                    val j = rowOffset + end * 4
+                    val j = rowOffset + end * CELL
                     if (effectiveBg(cells[j + 1], cells[j + 2], cells[j + 3], defaultFg, defaultBg) != bg) break
                     end++
                 }
@@ -762,11 +847,12 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                 x++
             }
         }
-        x = 0
+        x = if (parts and ROW_TEXT != 0) 0 else cols
         while (x < cols) {
-            val i = rowOffset + x * 4
+            val i = rowOffset + x * CELL
             val cp = cells[i]
             val flags = cells[i + 3]
+            val underline = cells[i + 4]
             if (cp == 0 || cp == IMAGE_PLACEHOLDER || flags and FLAG_SPACER != 0 || flags and FLAG_INVISIBLE != 0 ||
                 (cp == 0x20 && flags and DECORATIONS == 0)
             ) {
@@ -777,7 +863,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             val ink = if (flags and FLAG_FAINT != 0) (fg and 0xFFFFFF) or (0x99 shl 24) else fg
             if (cp > 0 && BoxDrawing.handles(cp)) {
                 BoxDrawing.draw(canvas, cp, x * cellW, 0f, cellW, cellH, ink)
-                drawDecorations(canvas, x, 1, flags, ink)
+                drawDecorations(canvas, x, 1, flags, ink, underline)
                 x++
                 continue
             }
@@ -786,11 +872,11 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             var end = x
             if (cp in 0x20..0x7E) {
                 while (end < cols) {
-                    val j = rowOffset + end * 4
+                    val j = rowOffset + end * CELL
                     val c = cells[j]
                     if (c !in 0x20..0x7E) break
                     val f = cells[j + 3]
-                    if (f and RUN_STYLE != flags and RUN_STYLE) break
+                    if (f and RUN_STYLE != flags and RUN_STYLE || cells[j + 4] != underline) break
                     if (effectiveFg(cells[j + 1], cells[j + 2], f, defaultFg, defaultBg) != fg) break
                     if (n >= chars.size) chars = chars.copyOf(chars.size * 2)
                     chars[n++] = c.toChar()
@@ -806,7 +892,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             } else {
                 drawFitted(canvas, n, x * cellW, baseline, (end - x) * cellW)
             }
-            drawDecorations(canvas, x, end - x, flags, ink)
+            drawDecorations(canvas, x, end - x, flags, ink, underline)
             x = end
         }
     }
@@ -835,7 +921,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         return List(rows) { y ->
             buildString(cols) {
                 for (x in 0 until cols) {
-                    val cp = cells[(y * cols + x) * 4]
+                    val cp = cells[(y * cols + x) * CELL]
                     append(if (cp in 0x21..0xFFFF) cp.toChar() else ' ')
                 }
             }
@@ -862,12 +948,12 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         for (y in 0 until rows) {
             var x = 0
             while (x < cols) {
-                if (cells[(y * cols + x) * 4 + 3] and GhosttyTerminal.FLAG_LINK == 0) {
+                if (cells[(y * cols + x) * CELL + 3] and GhosttyTerminal.FLAG_LINK == 0) {
                     x++
                     continue
                 }
                 val start = x
-                while (x < cols && cells[(y * cols + x) * 4 + 3] and GhosttyTerminal.FLAG_LINK != 0) x++
+                while (x < cols && cells[(y * cols + x) * CELL + 3] and GhosttyTerminal.FLAG_LINK != 0) x++
                 val top = y * cellH + min(baseline + thin * 2, cellH - thin)
                 canvas.drawRect(start * cellW, top, x * cellW, top + thin, fillPaint)
             }
@@ -959,12 +1045,15 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     }
 
     /** Underlines, strikes and overlines for [count] cells from column [x], in a row whose top is 0. */
-    private fun drawDecorations(canvas: Canvas, x: Int, count: Int, flags: Int, ink: Int) {
+    private fun drawDecorations(canvas: Canvas, x: Int, count: Int, flags: Int, ink: Int, underline: Int = 0) {
         if (flags and DECORATIONS == 0) return
-        fillPaint.color = ink
         val thin = max(1f, Math.round(density).toFloat())
         val left = x * cellW
         val right = (x + count) * cellW
+        // An underline can have a color of its own, as a spell checker's red wave has. Faint text
+        // keeps its underline faint.
+        val line = if (underline == 0) ink else (underline and 0xFFFFFF) or (ink and (0xFF shl 24))
+        fillPaint.color = line
         if (flags and FLAG_UNDERLINE != 0) {
             // Kept inside the cell, for fonts with little room under the baseline.
             val top = min(baseline + thin, cellH - thin)
@@ -986,7 +1075,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                         path.rQuadTo(cellW / 4, rise, cellW / 2, 0f)
                         at += cellW
                     }
-                    linePaint.color = ink
+                    linePaint.color = line
                     linePaint.strokeWidth = thin
                     canvas.drawPath(path, linePaint)
                 }
@@ -1008,6 +1097,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                 else -> canvas.drawRect(left, top, right, top + thin, fillPaint)
             }
         }
+        fillPaint.color = ink
         if (flags and FLAG_STRIKE != 0) {
             val top = Math.round(cellH * 0.55f).toFloat()
             canvas.drawRect(left, top, right, top + thin, fillPaint)
@@ -1052,7 +1142,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         val y = meta[GhosttyTerminal.META_CURSOR_Y]
         if (x !in 0 until cols || y !in 0 until rows) return
         val color = meta[GhosttyTerminal.META_CURSOR_COLOR].takeIf { it != 0 } ?: defaultFg
-        val i = (y * cols + x) * 4
+        val i = (y * cols + x) * CELL
         val cp = cells[i]
         val flags = cells[i + 3]
         // On a wide character the cursor covers both of its cells.
@@ -1467,11 +1557,11 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         val cy = meta[GhosttyTerminal.META_CURSOR_Y]
         if (cx !in 0 until cols || cy !in 0 until rows || row !in 0 until rows) return
         for (y in min(row, cy) until max(row, cy)) {
-            if (cells[y * cols * 4 + 3] and GhosttyTerminal.FLAG_WRAPS == 0) return
+            if (cells[y * cols * CELL + 3] and GhosttyTerminal.FLAG_WRAPS == 0) return
         }
         // A tap past the end of the text goes to its end.
         var end = cols
-        while (end > 0 && cells[(row * cols + end - 1) * 4] == 0) end--
+        while (end > 0 && cells[(row * cols + end - 1) * CELL] == 0) end--
         if (row == cy) end = max(end, cx)
         val from = cy * cols + cx
         val to = row * cols + min(col, min(end, cols - 1))
@@ -1479,7 +1569,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         // One key for each character between, where a wide character is two cells.
         var steps = 0
         for (i in min(from, to) until max(from, to)) {
-            if (cells[i * 4 + 3] and FLAG_SPACER == 0) steps++
+            if (cells[i * CELL + 3] and FLAG_SPACER == 0) steps++
         }
         val key = if (to > from) RexKey.RIGHT else RexKey.LEFT
         repeat(min(steps, MAX_CURSOR_STEPS)) { h.sendKey(key) }
@@ -1871,14 +1961,18 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             nodes.fill(null)
         }
 
-        /** The last frame's recording of a row with this fingerprint, looking at the same line first. */
+        /**
+         * The last frame's recording of a row with this fingerprint, looking at the same line first.
+         * Android empties recordings when it wants memory back, which it does to an app in the
+         * background, so one that came back empty counts as missing and the row is drawn again.
+         */
         fun reuse(row: Int, hash: Long): RenderNode? {
             var found = -1
-            if (row < oldHashes.size && oldHashes[row] == hash && oldNodes[row] != null) {
+            if (row < oldHashes.size && oldHashes[row] == hash && oldNodes[row]?.hasDisplayList() == true) {
                 found = row
             } else {
                 for (i in oldHashes.indices) {
-                    if (oldHashes[i] == hash && oldNodes[i] != null) {
+                    if (oldHashes[i] == hash && oldNodes[i]?.hasDisplayList() == true) {
                         found = i
                         break
                     }
@@ -1934,6 +2028,14 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         private const val LINK_DELAY_MS = 120L
         /** The character a program writes where a picture goes; the picture is drawn, not this. */
         private const val IMAGE_PLACEHOLDER = 0x10EEEE
+        private const val CELL = GhosttyTerminal.CELL_INTS
+        // What a picture's third int says about where it goes, lowest first.
+        private const val IMAGE_UNDER_ALL = 0
+        private const val IMAGE_UNDER_TEXT = 1
+        private const val IMAGE_OVER_TEXT = 2
+        // The parts of a row to draw.
+        private const val ROW_BACKGROUNDS = 1
+        private const val ROW_TEXT = 2
         private const val EDGE_SCROLL_MS = 45L
         private const val MAX_CURSOR_STEPS = 400
         private const val RULER = "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM"

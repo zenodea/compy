@@ -52,26 +52,45 @@ class GhosttyTerminal private constructor(private var handle: Long) {
         }
         if (updated) {
             frame++
-            imageCount = nativeImages(handle, images)
+            var count = nativeImages(handle, images)
+            // More pieces than there was room for: a large preview is one piece for each cell.
+            if (count * IMAGE_INTS > images.size && images.size < IMAGE_INTS * MAX_IMAGES) {
+                images = IntArray(IMAGE_INTS * minOf(MAX_IMAGES, count + count / 2))
+                count = nativeImages(handle, images)
+            }
+            imageCount = minOf(count, images.size / IMAGE_INTS)
         }
         updated
     }
 
     /** The pictures on screen as of the last frame, [IMAGE_INTS] for each of [imageCount]. */
-    val images = IntArray(IMAGE_INTS * MAX_IMAGES)
+    var images = IntArray(IMAGE_INTS * 64)
+        private set
     var imageCount = 0
         private set
 
-    /** A picture a program drew, or null when it is gone or too large. Made new on every call. */
-    fun imageBitmap(id: Int): android.graphics.Bitmap? = synchronized(lock) {
+    /** A picture a program drew, made smaller by [shrink] each way to fit in memory. */
+    class Picture(val bitmap: android.graphics.Bitmap, val shrink: Int)
+
+    /**
+     * A picture a program drew, or null when it is gone or its pixels haven't arrived. Made new on
+     * every call. One far larger than a screen is made smaller as it is read, whole pixels at a
+     * time, since Android refuses to draw a bitmap of more than 100 MB and a phone's own photo is
+     * half that already.
+     */
+    fun picture(id: Int): Picture? = synchronized(lock) {
         if (handle == 0L) return null
         val size = IntArray(2)
-        val pixels = nativeImagePixels(handle, id, size) ?: return null
-        runCatching {
-            android.graphics.Bitmap.createBitmap(size[0], size[1], android.graphics.Bitmap.Config.ARGB_8888).also {
-                it.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(pixels))
-            }
-        }.getOrNull()
+        if (!nativeImageSize(handle, id, size)) return null
+        val shrink = pictureShrink(size[0], size[1])
+        val bitmap = runCatching {
+            android.graphics.Bitmap.createBitmap(size[0] / shrink, size[1] / shrink, android.graphics.Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: return null
+        if (!nativeImageInto(handle, id, bitmap, shrink)) {
+            bitmap.recycle()
+            return null
+        }
+        Picture(bitmap, shrink)
     }
 
     fun selectRange(x1: Int, y1: Int, x2: Int, y2: Int) = synchronized(lock) {
@@ -151,14 +170,34 @@ class GhosttyTerminal private constructor(private var handle: Long) {
         const val META_COUNT = 20
 
         /**
-         * Ints for each picture: id, generation, above text, column, row, offset x and y in that
-         * cell, width, height, and the part of the picture shown as x, y, width, height.
+         * Ints for each picture: id, generation, layer (0 under everything, 1 under the text, 2
+         * over it), column, row, offset x and y in that
+         * cell, width, height, the part of the picture shown as x, y, width, height, and its
+         * place in the stack, where a higher one is drawn over a lower one.
          */
-        const val IMAGE_INTS = 13
-        const val MAX_IMAGES = 64
+        const val IMAGE_INTS = 14
+        /** The most pieces drawn. A preview filling a large tablet is a few thousand. */
+        const val MAX_IMAGES = 16384
 
-        /** How many ints a frame of this size takes: four per cell, with [above] rows past the screen's. */
-        fun cellsNeeded(cols: Int, rows: Int, above: Int) = cols * (rows + above) * 4
+        /** The most pixels a picture is drawn from, and the longest side it may have. */
+        private const val MAX_PICTURE_PIXELS = 8L * 1024 * 1024
+        private const val MAX_PICTURE_SIDE = 8192
+
+        /** How much smaller a picture of this size is made each way: 1 leaves it as it is. */
+        fun pictureShrink(width: Int, height: Int): Int {
+            var shrink = 1
+            while (width.toLong() * height / (shrink.toLong() * shrink) > MAX_PICTURE_PIXELS ||
+                width / shrink > MAX_PICTURE_SIDE || height / shrink > MAX_PICTURE_SIDE
+            ) shrink++
+            // A picture one pixel across can't be made any smaller.
+            return minOf(shrink, maxOf(1, minOf(width, height)))
+        }
+
+        /** Ints for each cell: codepoint, foreground, background, flags, and the underline's color. */
+        const val CELL_INTS = 5
+
+        /** How many ints a frame of this size takes: [CELL_INTS] per cell, with [above] rows past the screen's. */
+        fun cellsNeeded(cols: Int, rows: Int, above: Int) = cols * (rows + above) * CELL_INTS
 
         const val FLAG_BOLD = 1
         const val FLAG_ITALIC = 2
@@ -203,7 +242,8 @@ class GhosttyTerminal private constructor(private var handle: Long) {
         @JvmStatic private external fun nativeSetColors(h: Long, fg: Int, bg: Int, cursor: Int, palette: IntArray?)
         @JvmStatic private external fun nativeRender(h: Long, meta: IntArray, cells: IntArray, extras: IntArray, force: Boolean, above: Int): Boolean
         @JvmStatic private external fun nativeImages(h: Long, out: IntArray): Int
-        @JvmStatic private external fun nativeImagePixels(h: Long, id: Int, size: IntArray): ByteArray?
+        @JvmStatic private external fun nativeImageSize(h: Long, id: Int, size: IntArray): Boolean
+        @JvmStatic private external fun nativeImageInto(h: Long, id: Int, bitmap: android.graphics.Bitmap, shrink: Int): Boolean
         @JvmStatic private external fun nativeSelectRange(h: Long, x1: Int, y1: Int, x2: Int, y2: Int): Boolean
         @JvmStatic private external fun nativeSelectWord(h: Long, x: Int, y: Int): Boolean
         @JvmStatic private external fun nativeExtendSelection(h: Long, x: Int, y: Int): Boolean
