@@ -100,7 +100,7 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
         val key = "${status.state}|${status.updatedAt}"
         if (seen.getString(block, null) == key) return
         seen.edit().putString(block, key).apply()
-        if (!shouldAlert(before, status, Instant.now()) || isOnScreen(connection, block)) return
+        if (!shouldAlert(before, status, Instant.now()) || isOnScreen(connection, block) || app.isMuted(connection, block)) return
         post(connection, block, status)
     }
 

@@ -101,6 +101,8 @@ data class Settings(
     val openKeyboardManually: Boolean = false,
     /** The keyboard comes back up on returning to a terminal. */
     val keepKeyboardOpen: Boolean = false,
+    /** Windows whose panes raise no attention marks, alerts or notifications here, by window. */
+    val mutedTabs: Set<String> = emptySet(),
 )
 
 /** The most entries kept of anything remembered per pane, session or server. */
@@ -116,7 +118,8 @@ private fun <T> Set<T>.newest(limit: Int): Set<T> = if (size <= limit) this else
  */
 fun Settings.bounded(): Settings {
     val over = sizeModes.size > MAX_REMEMBERED || collapsedSessions.size > MAX_REMEMBERED || paneFontSizes.size > MAX_REMEMBERED ||
-        chatPanes.size > MAX_REMEMBERED || hostThemes.size > MAX_REMEMBERED || composerHistory.size > 30 || snippets.size > 50
+        chatPanes.size > MAX_REMEMBERED || hostThemes.size > MAX_REMEMBERED || composerHistory.size > 30 || snippets.size > 50 ||
+        mutedTabs.size > MAX_REMEMBERED
     if (!over) return this
     return copy(
         sizeModes = sizeModes.newest(MAX_REMEMBERED),
@@ -126,6 +129,7 @@ fun Settings.bounded(): Settings {
         hostThemes = hostThemes.newest(MAX_REMEMBERED),
         composerHistory = composerHistory.take(30),
         snippets = snippets.take(50),
+        mutedTabs = mutedTabs.newest(MAX_REMEMBERED),
     )
 }
 

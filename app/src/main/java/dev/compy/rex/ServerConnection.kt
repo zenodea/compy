@@ -105,6 +105,12 @@ class ServerConnection(
     /** Set by the app, so large copies aren't downloaded when they couldn't be used. */
     var acceptsClipboard: () -> Boolean = { true }
 
+    /** Whether a pane's tab is muted here, so it raises no attention mark or alert. */
+    var isMuted: (blockId: String) -> Boolean = { false }
+
+    /** Closes a person makes, which can be taken back for about a minute. */
+    val undo = UndoClose(this, scope)
+
     /** Blocks that keep running outside every window, by session. */
     private val _detached = MutableStateFlow<Map<String, List<BlockInfo>>>(emptyMap())
     val detached: StateFlow<Map<String, List<BlockInfo>>> = _detached.asStateFlow()
@@ -229,6 +235,7 @@ class ServerConnection(
         attempt = null
         control?.close()
         control = null
+        undo.shutdown()
     }
 
     private fun startConnecting(): Unit = synchronized(connectLock) {
@@ -441,7 +448,7 @@ class ServerConnection(
             setStatus(blockId, status)
             if (!announce || status == null || previous?.state == status.state) return
             if (status.isDone || status.isBlocked || status.isError) markAttention(blockId)
-            if (status.isBlocked) {
+            if (status.isBlocked && !isMuted(blockId)) {
                 _alerts.tryEmit(Alert(config.id, sessionId, blockId, "${status.app ?: "A program"} ${status.blockedReason}"))
             }
         } catch (_: Exception) {
@@ -624,7 +631,7 @@ class ServerConnection(
             "desktop_notification" -> {
                 markAttention(block)
                 val text = fields?.get("body").str() ?: fields?.get("title").str()
-                if (!text.isNullOrBlank()) _alerts.tryEmit(Alert(config.id, sessionId, block, text))
+                if (!text.isNullOrBlank() && !isMuted(block)) _alerts.tryEmit(Alert(config.id, sessionId, block, text))
             }
             "clipboard_written" -> {
                 val text = fields?.get("text").str()
@@ -683,6 +690,7 @@ class ServerConnection(
     }
 
     private fun markAttention(block: String) {
+        if (isMuted(block)) return
         _attention.update { it + block }
     }
 
@@ -809,6 +817,11 @@ class ServerConnection(
     /** Stops every terminal no pane is showing, such as when the app goes to the background. */
     fun releaseIdleTerminals() {
         synchronized(holdLock) { idle.toList().forEach(::stopIdle) }
+    }
+
+    /** Ends blocks' terminals now, so they open a new stream if the blocks come back. */
+    internal fun forgetTerminals(blockIds: Collection<String>) {
+        synchronized(holdLock) { blockIds.forEach(::stopIdle) }
     }
 
     private fun stopIdle(blockId: String) {
@@ -977,6 +990,7 @@ class ServerConnection(
     }
 
     fun destroySession(sessionId: String, onError: (String) -> Unit = {}) = act(onError) { c ->
+        if (undo.destroySession(sessionId)) return@act
         c.call("session.destroy", buildJsonObject { put("session_id", sessionId) })
     }
 
@@ -984,6 +998,14 @@ class ServerConnection(
         c.call("session.set_label", buildJsonObject {
             put("session_id", sessionId)
             put("label", label)
+        })
+    }
+
+    /** Moves a session to just before [beforeId] in the server's list, or to its end. The order is the same for every device. */
+    fun moveSession(sessionId: String, beforeId: String?, onError: (String) -> Unit = {}) = act(onError) { c ->
+        c.call("session.move", buildJsonObject {
+            put("session_id", sessionId)
+            if (beforeId != null) put("before_session_id", beforeId)
         })
     }
 
@@ -1004,6 +1026,7 @@ class ServerConnection(
     }
 
     fun closeWindow(sessionId: String, windowId: String, onError: (String) -> Unit = {}) = act(onError) { c ->
+        if (undo.closeWindow(sessionId, windowId)) return@act
         c.call("session.close_window", buildJsonObject {
             put("session_id", sessionId)
             put("window_id", windowId)
@@ -1122,6 +1145,7 @@ class ServerConnection(
     }
 
     fun closeBlock(sessionId: String, blockId: String, onError: (String) -> Unit = {}) = act(onError) { c ->
+        if (undo.closeBlock(sessionId, blockId)) return@act
         c.call("block.close", ids(sessionId, blockId))
     }
 

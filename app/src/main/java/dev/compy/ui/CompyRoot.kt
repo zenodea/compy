@@ -139,6 +139,7 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
                     }
                 }
             }
+            LaunchedEffect(c) { c.undo.closed.collect { closed -> scope.launch { offerUndo(app, c, closed, snackbars, showMessage) } } }
         }
     }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {

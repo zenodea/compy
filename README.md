@@ -13,6 +13,11 @@ or a tablet, with live terminals drawn through libghostty-vt.
 - **Your Rex sessions, as they are.** Sessions, windows and panes live on the Rex server, so they
   are the same here and in the Rex app. Drag panes to resize, move, split or close them, and keep
   all your servers in one list.
+- **Getting around.** Tap a window's title, or hold the search button, to go to any session,
+  window or pane on any server by typing a few letters; what needs you and what you used last
+  come first. Close something by mistake and **Undo** brings it back as it was, for about a
+  minute (Rex with API revision 20 or later). Hold a session's name to drag it up or down the
+  list, and mute a window whose alerts you don't need.
 - **Fast terminals.** Text is drawn with libghostty-vt, with scrollback, find, links and your own
   font. A key bar and a command palette make them usable by touch.
 - **An eye on your agents.** The Activity view sorts every pane into Needs you, Errors, Working,

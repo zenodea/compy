@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.ViewSidebar
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -183,6 +184,8 @@ fun Workspace(
     var palette by rememberSaveable(sessionId) { mutableStateOf(false) }
     var finding by rememberSaveable(sessionId) { mutableStateOf(false) }
     var showDetached by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var goTo by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var paletteRename by remember { mutableStateOf<RenameWhat?>(null) }
     val detachedRequest by app.detachedRequest.collectAsStateWithLifecycle()
     LaunchedEffect(detachedRequest, sessionId) {
         if (detachedRequest == sessionId) {
@@ -210,6 +213,7 @@ fun Workspace(
     LaunchedEffect(window?.focusedBlockId, window?.id, shownBlocks) {
         // Typing shouldn't go to a pane that's minimized out of sight.
         controller.focusedBlockId = window?.focusedBlockId?.takeIf { it in shownBlocks } ?: shownBlocks.firstOrNull()
+        visitPlace(connection.config.id, sessionId, window?.id, controller.focusedBlockId)
         controller.focusedBlockId?.let {
             connection.clearAttention(it)
             app.notifier.cancel(it)
@@ -315,7 +319,8 @@ fun Workspace(
                 val c = latestConnection.value
                 val error = latestMessage.value
                 if (intoTrash && moving != null) {
-                    // No confirmation: dragging into the trash is the deliberate gesture.
+                    // No confirmation: dragging into the trash is the deliberate gesture, and the
+                    // snackbar's Undo brings the pane back, as for every other way to close one.
                     c.closeBlock(sessionId, moving, error)
                     rootView.performHapticFeedback(HapticFeedbackConstants.REJECT)
                     return
@@ -413,7 +418,7 @@ fun Workspace(
         ) {
             if (compact) {
                 Box(Modifier.graphicsLayer { alpha = 1f - overviewProgress.value }) {
-                    CompactTopBar(controller, view, window, onShowSidebar, onOverview = { overview = true }, onArrange = { arranging = true }, onMessage = onMessage, onOpenPalette = { palette = true }, onOpenDetached = { showDetached = true }, onOpenSaved = onOpenSaved)
+                    CompactTopBar(controller, view, window, onShowSidebar, onOverview = { overview = true }, onArrange = { arranging = true }, onMessage = onMessage, onOpenPalette = { palette = true }, onOpenDetached = { showDetached = true }, onOpenSaved = onOpenSaved, onGoTo = { goTo = true })
                 }
             }
             var lastOffline by remember { mutableStateOf("") }
@@ -622,9 +627,13 @@ fun Workspace(
             onArrange = { arranging = true },
             onCompose = { composer = true },
             onMessage = onMessage,
+            onGoTo = { goTo = true },
+            onRename = { paletteRename = it },
         )
     }
     PaneFilesSheets(controller.files)
+    if (goTo) GoToAnything(app, onClose = { goTo = false })
+    paletteRename?.let { PaletteRenameDialog(controller, view, window, it, onDone = { paletteRename = null }, onMessage = onMessage) }
 }
 
 @Composable
@@ -654,6 +663,7 @@ private fun CompactTopBar(
     onOpenPalette: () -> Unit,
     onOpenDetached: () -> Unit,
     onOpenSaved: () -> Unit,
+    onGoTo: () -> Unit = {},
 ) {
     val connection = controller.connection
     val folders by connection.folders.collectAsStateWithLifecycle()
@@ -668,13 +678,25 @@ private fun CompactTopBar(
     ) {
         RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Sessions", filled = false, onClick = onBack)
         if (window != null) WindowTile(window, statuses, programs, attention, size = 24.dp)
-        Column(Modifier.padding(start = 10.dp).weight(1f)) {
-            Text(
-                window?.displayTitle(titles) ?: view?.label.orEmpty(),
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        // The title is where to go somewhere else: a tap opens Go to Anything.
+        Column(
+            Modifier
+                .padding(start = 4.dp)
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClickLabel = "Go to anything", onClick = onGoTo)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    window?.displayTitle(titles) ?: view?.label.orEmpty(),
+                    Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(Icons.Rounded.UnfoldMore, null, Modifier.padding(start = 2.dp).size(16.dp), tint = muted)
+            }
             Text(
                 listOfNotNull(view?.label, folders[window?.focusedBlockId]).joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
@@ -1062,6 +1084,11 @@ private fun WindowPills(controller: WorkspaceController, view: SessionView, onMe
                         DropdownMenuItem(text = { Text("Rename") }, onClick = {
                             menuFor = null
                             renaming = window
+                        })
+                        val muted = window.id in controller.app.settings.collectAsStateWithLifecycle().value.mutedTabs
+                        DropdownMenuItem(text = { Text(if (muted) "Unmute alerts" else "Mute alerts") }, onClick = {
+                            menuFor = null
+                            controller.app.setTabMuted(connection, window, !muted)
                         })
                         DropdownMenuItem(text = { Text("Close window") }, onClick = {
                             menuFor = null

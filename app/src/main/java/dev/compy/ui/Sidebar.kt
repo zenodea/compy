@@ -132,7 +132,9 @@ fun Sidebar(
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
     var creating by rememberSaveable { mutableStateOf(false) }
+    var goTo by rememberSaveable { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
+    if (goTo) GoToAnything(app, onClose = { goTo = false })
     if (creating) {
         NewSessionDialog(
             servers = connections.values.toList(),
@@ -186,6 +188,7 @@ fun Sidebar(
                     },
                     onOpenSettings = onOpenSettings,
                     onOpenBoard = onOpenBoard,
+                    onGoTo = { goTo = true },
                     modifier = Modifier.width(pillWidth),
                 )
                 }
@@ -294,6 +297,7 @@ private fun ToolPill(
     onStopSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenBoard: () -> Unit,
+    onGoTo: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -325,7 +329,8 @@ private fun ToolPill(
             RoundButton(Icons.Rounded.Close, "Close search", size = 36.dp, filled = false, tint = scheme.onSurfaceVariant, onClick = onStopSearch)
         } else {
             RoundButton(Icons.Rounded.ViewKanban, "Agent board", filled = false, tint = scheme.onSurfaceVariant, onClick = onOpenBoard)
-            RoundButton(Icons.Rounded.Search, "Search", filled = false, tint = scheme.onSurfaceVariant, onClick = onStartSearch)
+            // Held, it searches every session, window and pane instead, and goes to the one picked.
+            RoundButton(Icons.Rounded.Search, "Search. Hold to go to anything.", filled = false, tint = scheme.onSurfaceVariant, onLongClick = onGoTo, onClick = onStartSearch)
         }
         if (!searching) Spacer(Modifier.weight(1f))
         RoundButton(Icons.Rounded.Settings, "Settings", filled = false, tint = scheme.onSurfaceVariant, onClick = onOpenSettings)
@@ -437,16 +442,23 @@ private fun ServerSection(
                 color = scheme.onPrimary,
             )
         }
-        sessions.forEach { session ->
+        val reorder = rememberSessionReorder(connection, sessions, onMessage)
+        // Keyed, so a session being dragged keeps its gesture as the others move round it.
+        reorder.ordered(sessions).forEach { session -> key(session.id) {
             val view = views[session.id]
             val matches = query.isBlank() || session.label.contains(query, ignoreCase = true) ||
                 view?.windows?.any { it.displayTitle(titles).contains(query, ignoreCase = true) } == true
             if (matches) {
                 CompositionLocalProvider(LocalBlockProgress provides progress) {
-                    SessionGroup(connection, session, view, selection, query, statuses, attention, titles, programs, folders, session.id in collapsed, app, onOpened, onMessage)
+                    Column(Modifier.sessionSlot(reorder, session.id)) {
+                        SessionGroup(
+                            connection, session, view, selection, query, statuses, attention, titles, programs, folders, session.id in collapsed, app, onOpened, onMessage,
+                            handle = Modifier.sessionHandle(reorder, session.id, sessions, enabled = query.isBlank() && sessions.size > 1),
+                        )
+                    }
                 }
             }
-        }
+        } }
     }
     importing?.let { hosts ->
         AlertDialog(
@@ -595,10 +607,12 @@ private fun SessionGroup(
     app: AppState,
     onOpened: () -> Unit,
     onMessage: (String) -> Unit,
+    /** Held and dragged, it moves the session up or down the list. */
+    handle: Modifier = Modifier,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
-        Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 12.dp),
+        Modifier.fillMaxWidth().then(handle).padding(start = 18.dp, end = 8.dp, top = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

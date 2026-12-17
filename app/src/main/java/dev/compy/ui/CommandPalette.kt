@@ -130,6 +130,8 @@ fun CommandPalette(
     onArrange: () -> Unit,
     onCompose: () -> Unit,
     onMessage: (String) -> Unit,
+    onGoTo: () -> Unit = {},
+    onRename: (RenameWhat) -> Unit = {},
 ) {
     val connection = controller.connection
     val session = controller.sessionId
@@ -146,6 +148,7 @@ fun CommandPalette(
     val focused = controller.focusedBlockId
     val paneCount = window?.blocks?.size ?: 0
     val zoomed = window?.zoomedBlockId != null
+    val moves = paneCommands(controller, window, onGoTo, onRename, onMessage)
     val own = buildList {
         fun add(title: String, search: String = "", action: () -> Unit) {
             add(Command("compy|$title", "This terminal", title, searchText = search) {
@@ -153,6 +156,7 @@ fun CommandPalette(
                 action()
             })
         }
+        moves.filter { it.first }.forEach { add(it.title, it.search, it.run) }
         add("Find in terminal", "search scrollback text", onFind)
         add("Copy last command's output", "output copy") {
             if (controller.focusedView()?.copyLastOutput() != true) onMessage(TerminalView.NO_OUTPUT_MARKS)
@@ -184,7 +188,9 @@ fun CommandPalette(
         focused?.let { block ->
             add("Open file…", "browse folder preview download save share files") { controller.files.browse(block, BrowseMode.Open) }
             add("Insert path…", "type file folder browse") { controller.files.browse(block, BrowseMode.Insert) }
-            add("Go to directory…", "cd change folder browse") { controller.files.browse(block, BrowseMode.GoTo) }        }
+            add("Go to directory…", "cd change folder browse") { controller.files.browse(block, BrowseMode.GoTo) }
+        }
+        moves.filterNot { it.first }.forEach { add(it.title, it.search, it.run) }
     }
     val all = own + keymap?.let { rexCommands(it, controller, onMessage, onClose) }.orEmpty()
     val shown = if (query.isBlank()) {

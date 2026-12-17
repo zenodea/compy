@@ -207,6 +207,8 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
                     clientVersion = BuildConfigVersion,
                 ).also {
                     it.acceptsClipboard = { _foreground.value }
+                    val self = it
+                    it.isMuted = { block -> isMuted(self, block) }
                     if (_foreground.value || watching) it.connect()
                 }
             }
@@ -275,6 +277,20 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
                 showDetached(sessionId)
             }
         }
+    }
+
+    /** Whether the tab holding a pane is muted, so the pane raises no attention mark, alert or notification. */
+    fun isMuted(connection: ServerConnection, blockId: String): Boolean {
+        val muted = settings.value.mutedTabs
+        if (muted.isEmpty()) return false
+        val window = connection.views.value.values.firstNotNullOfOrNull { it.windowOf(blockId) } ?: return false
+        return window.id in muted
+    }
+
+    fun setTabMuted(connection: ServerConnection, window: dev.compy.rex.WindowView, muted: Boolean) {
+        updateSettings { it.copy(mutedTabs = if (muted) it.mutedTabs + window.id else it.mutedTabs - window.id) }
+        // Marks already raised would otherwise stay until each pane is looked at.
+        if (muted) window.blocks.forEach { connection.clearAttention(it.id) }
     }
 
     fun showDetached(sessionId: String?) {
