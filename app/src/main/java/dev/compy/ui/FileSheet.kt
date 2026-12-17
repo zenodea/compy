@@ -158,7 +158,7 @@ private fun FileSheetView(files: PaneFiles, sheet: FileSheet) {
             ) { shown ->
                 when (shown) {
                     is String -> Message(Icons.Rounded.ErrorOutline, shown)
-                    FilePreview.Loading -> Loading(files.controller.connection.label.value)
+                    FilePreview.Loading -> Loading(context, files.controller.connection.label.value, sheet.loaded, file?.size ?: 0L)
                     is FilePreview.Picture -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         val ratio = shown.bitmap.width.toFloat() / shown.bitmap.height.coerceAtLeast(1)
                         Image(
@@ -169,6 +169,7 @@ private fun FileSheetView(files: PaneFiles, sheet: FileSheet) {
                             contentScale = ContentScale.Fit,
                         )
                     }
+                    is FilePreview.Pdf -> PdfPreview(shown.pages, name)
                     is FilePreview.Text -> TextPreview(context, shown, file)
                     is FilePreview.Other -> Message(fileIcon(name, sheet.kind), shown.note ?: typeText(name))
                     else -> Unit
@@ -213,12 +214,7 @@ private fun FileSheetView(files: PaneFiles, sheet: FileSheet) {
                 // relative path still fits. The editor is the one set in Settings.
                 ActionRow(Icons.Rounded.Edit, "Open in editor") {
                     haptics.confirm()
-                    val controller = files.controller
-                    val editor = controller.app.settings.value.editorCommand.ifBlank { "nvim" }
-                    val at = sheet.ref.line?.takeIf { it > 0 }?.let { " +$it" }.orEmpty()
-                    controller.connection.newSplitRunning(controller.sessionId, sheet.blockId, horizontal = true, text = "$editor$at ${dev.compy.rex.shellQuoted(sheet.path)}\r") {
-                        controller.showMessage(it)
-                    }
+                    files.controller.openInEditor(sheet.blockId, sheet.path, sheet.ref.line)
                     files.closeSheet()
                     files.browser = null
                 }
@@ -238,16 +234,25 @@ private fun details(context: android.content.Context, file: RemoteFile?, sheet: 
     return listOfNotNull(Formatter.formatShortFileSize(context, file.size), changed, line, folder).joinToString(" · ")
 }
 
+/** Waiting for the preview, with how much has come once a picture or PDF is on its way. */
 @Composable
-private fun Loading(server: String) {
+private fun Loading(context: android.content.Context, server: String, loaded: Long, total: Long) {
     Row(
         Modifier.fillMaxWidth().height(120.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        if (loaded > 0 && total > 0) {
+            CircularProgressIndicator(progress = { (loaded.toFloat() / total).coerceIn(0f, 1f) }, Modifier.size(20.dp), strokeWidth = 2.dp)
+        } else {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        }
         Text(
-            if (server.isEmpty()) "Loading…" else "Loading from $server…",
+            when {
+                loaded > 0 && total > 0 -> "Loading ${Formatter.formatShortFileSize(context, loaded)} of ${Formatter.formatShortFileSize(context, total)}…"
+                server.isEmpty() -> "Loading…"
+                else -> "Loading from $server…"
+            },
             Modifier.padding(start = 12.dp),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

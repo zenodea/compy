@@ -63,11 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.foundation.layout.Row
-import androidx.compose.ui.draw.clip
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.text.style.TextOverflow
-import dev.compy.rex.summary
 import dev.compy.AppState
 import dev.compy.rex.ClientPrompt
 import dev.compy.rex.ServerConnection
@@ -191,32 +186,13 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
                     )
                 }
             }
-            SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().aboveWorkspaceBars(snackbarLift)) { Snackbar(it) }
-            SnackbarHost(alertHost, Modifier.align(Alignment.TopCenter).statusBarsPadding()) { Snackbar(it) }
-            // A download's progress, with a way to stop it, over whichever screen is up.
-            val download by app.download.collectAsStateWithLifecycle()
-            download?.let { progress ->
-                Row(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(MaterialTheme.colorScheme.inverseSurface)
-                        .padding(start = 16.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "Downloading " + progress.summary(),
-                        Modifier.weight(1f, fill = false),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.inverseOnSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.MiddleEllipsis,
-                    )
-                    TextButton(onClick = app::cancelDownload) { Text("Stop", color = MaterialTheme.colorScheme.inversePrimary) }
-                }
+            // A download's progress, with a way to stop it, over whichever screen is up, and
+            // messages just above it.
+            Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().aboveWorkspaceBars(snackbarLift)) {
+                SnackbarHost(snackbars) { Snackbar(it) }
+                DownloadCard(app, Modifier.padding(bottom = 6.dp))
             }
+            SnackbarHost(alertHost, Modifier.align(Alignment.TopCenter).statusBarsPadding()) { Snackbar(it) }
             // A question a Rex action asks, over whichever screen is up. One at a time: the next
             // server's shows once this one is answered.
             var asking: Pair<ServerConnection, ClientPrompt>? = null

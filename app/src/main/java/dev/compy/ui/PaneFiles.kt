@@ -27,6 +27,7 @@ import dev.compy.rex.SideControl
 import dev.compy.rex.kindFromName
 import dev.compy.rex.listDir
 import dev.compy.rex.looksLikeText
+import dev.compy.rex.parentPath
 import dev.compy.rex.parsePathRef
 import dev.compy.rex.safeLocalName
 import dev.compy.rex.shellQuote
@@ -57,6 +58,8 @@ data class BrowseRequest(val blockId: String, val mode: BrowseMode, val start: S
 sealed interface FilePreview {
     data object Loading : FilePreview
     data class Picture(val bitmap: Bitmap) : FilePreview
+    /** A PDF, open to draw its pages one at a time. */
+    data class Pdf(val pages: PdfPages) : FilePreview
     data class Text(val lines: List<String>, val shownBytes: Long, val cut: Boolean, val line: Int?) : FilePreview
     data class Other(val note: String? = null) : FilePreview
 }
@@ -67,6 +70,10 @@ class FileSheet(val blockId: String, val ref: PathRef) {
     var error by mutableStateOf<String?>(null)
     var preview by mutableStateOf<FilePreview>(FilePreview.Loading)
     var kind by mutableStateOf<FileKind?>(null)
+    /** How much of a picture or PDF has arrived for its preview. */
+    var loaded by mutableLongStateOf(0L)
+    /** The PDF the preview has open, closed with the sheet. */
+    @Volatile var pdf: PdfPages? = null
     /** How the last action went, shown in the sheet: messages behind it can't be seen. */
     var notice by mutableStateOf<String?>(null)
     /** A whole copy in the app's cache, once one has arrived, so later actions don't fetch it again. */
@@ -131,6 +138,7 @@ class PaneFiles(internal val controller: WorkspaceController, private val contex
         val old = sheet ?: return
         sheet = null
         old.job?.cancel()
+        old.pdf?.let { pdf -> app.scope.launch { pdf.close() } }
         // A copy fetched for sharing is no use to anyone once the sheet is closed. A save keeps going.
         transfer?.takeIf { it.sheet === old && it.verb != SAVING }?.let { cancelTransfer() }
         if (!old.handedOut) {
@@ -147,15 +155,31 @@ class PaneFiles(internal val controller: WorkspaceController, private val contex
     suspend fun list(blockId: String, path: String, files: Boolean, prefix: String? = null): RemoteListing =
         withSide { it.listDir(sessionId, blockId, path, files, prefix) }
 
-    /** Types a path into the pane, quoted for its shell, with a space after it as a dropped file has. */
-    fun insertPath(blockId: String, path: String) {
+    /**
+     * Types a path into the pane, quoted for its shell, with a space after it as a dropped file
+     * has. [folder] is the folder it is or is in, which joins the recent folders.
+     */
+    fun insertPath(blockId: String, path: String, folder: String? = parentPath(path)) {
         controller.paste(quoted(blockId, path) + " ", blockId)
+        folder?.let(::rememberFolder)
     }
 
     /** Types `cd` and the folder into the pane and runs it. */
     fun goTo(blockId: String, path: String) {
         controller.paste("cd " + quoted(blockId, path), blockId)
         controller.sendKey(RexKey.ENTER, blockId)
+        rememberFolder(path)
+    }
+
+    /** Opens Go to directory at a recent folder, for the pane with the keyboard. */
+    fun browseRecent(path: String) {
+        val block = controller.focusedBlockId ?: return controller.showMessage("Open a pane first")
+        browse(block, BrowseMode.GoTo, path)
+    }
+
+    /** Keeps a folder among the recent ones, which the folder browser and Go to Anything offer. */
+    private fun rememberFolder(folder: String) {
+        app.updateSettings { it.copy(recentFolders = withRecentFolder(it.recentFolders, folder)) }
     }
 
     fun copyPath(sheet: FileSheet) {
@@ -209,11 +233,11 @@ class PaneFiles(internal val controller: WorkspaceController, private val contex
                     sheet.preview = FilePreview.Other("Too large to preview")
                     return
                 }
-                val copy = fetchCopy(sheet, ticket, PICTURE_LIMIT, onProgress = {})
+                val copy = fetchCopy(sheet, ticket, PICTURE_LIMIT) { sheet.loaded = it }
                 val bitmap = withContext(Dispatchers.Default) { decodePicture(copy) }
                 sheet.preview = bitmap?.let { FilePreview.Picture(it) } ?: FilePreview.Other("Couldn't read this picture")
             }
-            FileKind.Other -> sheet.preview = FilePreview.Other()
+            FileKind.Other -> if (extensionOf(file.name) == "pdf") pdfPreview(sheet, file, ticket) else sheet.preview = FilePreview.Other()
             else -> {
                 val head = ByteArrayOutputStream()
                 val received = withSide { side ->
@@ -234,6 +258,31 @@ class PaneFiles(internal val controller: WorkspaceController, private val contex
                 sheet.preview = withContext(Dispatchers.Default) { textPreview(bytes, !received.whole, sheet.ref.line) }
             }
         }
+    }
+
+    /**
+     * Fetches a PDF whole into the cache, where it also serves a later save or share, and opens
+     * it to draw its pages. One too large to fetch for a look says so and can still be saved.
+     */
+    private suspend fun pdfPreview(sheet: FileSheet, file: RemoteFile, ticket: String) {
+        if (file.size > PDF_LIMIT) {
+            sheet.preview = FilePreview.Other("Too large to preview. PDFs of up to ${PDF_LIMIT / (1024 * 1024)} MB are shown here.")
+            return
+        }
+        val copy = fetchCopy(sheet, ticket, PDF_LIMIT) { sheet.loaded = it }
+        // Not cancelled halfway, so a PDF opened just as the sheet closed is still closed below.
+        val opened = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { PdfPages.open(copy) }
+        val pages = opened.getOrElse {
+            sheet.preview = FilePreview.Other(it.message)
+            return
+        }
+        // The sheet may have closed while the file arrived, and then nothing would close the PDF.
+        if (this.sheet !== sheet) {
+            pages.close()
+            return
+        }
+        sheet.pdf = pages
+        sheet.preview = FilePreview.Pdf(pages)
     }
 
     /** A file that came whole in its preview is kept, so sharing it needs nothing more from the server. */
@@ -425,6 +474,9 @@ class PaneFiles(internal val controller: WorkspaceController, private val contex
                     if (e.code != "disconnected" || attempt == 1) throw e.asDownloadError()
                     dropSide(s)
                 } catch (e: TimeoutCancellationException) {
+                    // A connection that stopped answering, as one does after the phone's network
+                    // dropped, would fail every later call too: the next one opens a new one.
+                    dropSide(s)
                     throw DownloadError(DownloadError.Reason.Lost, "The server took too long to answer")
                 }
             }
@@ -469,6 +521,8 @@ class PaneFiles(internal val controller: WorkspaceController, private val contex
         const val PREPARING = "Getting"
         const val TEXT_PREVIEW_BYTES = 64 * 1024
         private const val PICTURE_LIMIT = 40L * 1024 * 1024
+        /** The largest PDF fetched for a preview. It comes whole before its first page can be drawn. */
+        const val PDF_LIMIT = 40L * 1024 * 1024
         private const val SHARE_LIMIT = 2L * 1024 * 1024 * 1024
         /** Left free on the phone, so a large file never fills it to the brim. */
         private const val SPACE_MARGIN = 256L * 1024 * 1024

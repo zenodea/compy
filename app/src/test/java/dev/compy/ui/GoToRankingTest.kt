@@ -155,6 +155,31 @@ class GoToRankingTest {
         assertEquals("b4", ranked.first().blockId)
         assertEquals(4, ranked.first().urgency)
     }
+
+    @Test
+    fun recentFoldersOnlyShowForASearch() {
+        val places = listOf(place("compy")) + GoToRanking.folderPlaces(listOf("/Users/a/Github/compy", "/tmp/notes"))
+        assertEquals(listOf("compy"), GoToRanking.rank("", places).map { it.title })
+        assertEquals(listOf("notes"), GoToRanking.rank("notes", places).map { it.title })
+        assertEquals("~/Github/compy", GoToRanking.rank("github", places).single().detail)
+    }
+
+    @Test
+    fun aRecentFolderNeverComesAheadOfAPlaceThatNeedsYou() {
+        val waiting = place("compy agent", urgency = 4)
+        val quiet = place("compy shell")
+        val folder = GoToRanking.folderPlaces(listOf("/Users/a/compy"))
+        val ranked = GoToRanking.rank("compy", listOf(waiting, quiet) + folder)
+        // The folder's name is a whole match, which beats the quiet window, but not the one waiting.
+        assertEquals(listOf("compy agent", "compy", "compy shell"), ranked.map { it.title })
+    }
+
+    @Test
+    fun eachRecentFolderIsItsOwnRow() {
+        val folders = GoToRanking.folderPlaces(listOf("/a/src", "/b/src", "/"))
+        assertEquals(3, folders.map { it.key }.toSet().size)
+        assertEquals("/", folders.last().title)
+    }
 }
 
 class PaneMovesTest {

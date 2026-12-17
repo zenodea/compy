@@ -325,14 +325,7 @@ fun folderPath(pwd: String?): String? {
 data class DirEntry(val name: String, val isFile: Boolean)
 
 /** A folder on a host: its whole path, and its folders ahead of its files, each in name order. */
-data class DirListing(val path: String, val entries: List<DirEntry>) {
-    /** The path of an entry, or of the folder above for `..` */
-    fun child(name: String): String = when {
-        name == ".." -> path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }
-        path.endsWith("/") -> path + name
-        else -> "$path/$name"
-    }
-}
+data class DirListing(val path: String, val entries: List<DirEntry>)
 
 internal fun parseDirListing(e: JsonElement?): DirListing? {
     val o = e.obj() ?: return null
@@ -343,9 +336,6 @@ internal fun parseDirListing(e: JsonElement?): DirListing? {
     }
     return DirListing(path, entries.sortedWith(compareBy<DirEntry> { it.isFile }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }))
 }
-
-/** A path as a shell takes it as one word, whatever is in it. */
-fun shellQuoted(path: String): String = "'" + path.replace("'", "'\\''") + "'"
 
 /** The last part of a reported directory, from a file:// URL or a plain path. */
 fun folderName(pwd: String?): String? {

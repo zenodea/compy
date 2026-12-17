@@ -48,11 +48,6 @@ class FolderPathTest {
         assertEquals(null, folderPath("relative/place"))
     }
 
-    @Test fun quotesAPathAsOneWord() {
-        assertEquals("'/a/my work'", shellQuoted("/a/my work"))
-        assertEquals("'/a/it'\\''s'", shellQuoted("/a/it's"))
-    }
-
     @Test fun listsFoldersAheadOfFiles() {
         val listing = parseDirListing(
             kotlinx.serialization.json.Json.parseToJsonElement(
@@ -60,9 +55,6 @@ class FolderPathTest {
             ),
         )!!
         assertEquals(listOf("apps", "Zed", "b.txt"), listing.entries.map { it.name })
-        assertEquals("/home/a/apps", listing.child("apps"))
-        assertEquals("/home", listing.child(".."))
-        assertEquals("/", DirListing("/home", emptyList()).child(".."))
-        assertEquals("/etc", DirListing("/", emptyList()).child("etc"))
+        assertEquals("/home/a", listing.path)
     }
 }

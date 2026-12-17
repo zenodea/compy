@@ -761,7 +761,7 @@ fun Workspace(
     when (val sheet = controller.sheet) {
         null -> Unit
         // The same Go to Anything the window title and the search button open.
-        WorkspaceController.Sheet.GoTo -> GoToAnything(app, onClose = { controller.sheet = null })
+        WorkspaceController.Sheet.GoTo -> GoToAnything(app, onFolder = controller.files::browseRecent, onClose = { controller.sheet = null })
         is WorkspaceController.Sheet.MoveToWindow -> view?.let { shown ->
             WindowPicker(
                 shown, sheet.blockId, titles,
@@ -813,7 +813,7 @@ fun Workspace(
         )
     }
     PaneFilesSheets(controller.files)
-    if (goTo) GoToAnything(app, onClose = { goTo = false })
+    if (goTo) GoToAnything(app, onFolder = controller.files::browseRecent, onClose = { goTo = false })
     paletteRename?.let { PaletteRenameDialog(controller, view, window, it, onDone = { paletteRename = null }, onMessage = onMessage) }
 }
 

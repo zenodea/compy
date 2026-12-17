@@ -398,15 +398,6 @@ class WorkspaceController(
         clipboardText()?.takeIf { it.isNotEmpty() }?.let { pasteChecked(it, block) }
     }
 
-    /** Changes a pane's shell to a folder, or types a path into it, quoted so it stays one word. */
-    fun usePath(blockId: String, path: String, insert: Boolean) {
-        val quoted = dev.compy.rex.shellQuoted(path)
-        connection.writeText(sessionId, blockId, if (insert) "$quoted " else "cd $quoted\r") { showMessage(it) }
-        if (!insert) {
-            app.updateSettings { s -> s.copy(recentFolders = (listOf(path) + (s.recentFolders - path)).take(dev.compy.data.MAX_RECENT_FOLDERS)) }
-        }
-    }
-
     /**
      * Whether this session shows one pane at a time, filling the screen, with the others a swipe
      * away. Only the phone's view changes: the layout on the server stays as it is, so other

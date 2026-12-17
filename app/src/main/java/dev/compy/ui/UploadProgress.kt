@@ -8,21 +8,14 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,10 +27,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.compy.rex.ConnectionState
 import dev.compy.rex.RexError
@@ -236,57 +226,30 @@ private fun UploadCard(controller: WorkspaceController, batch: UploadBatch) {
         enter = expandVertically(motion()) + fadeIn(motion(MOTION_SHORT)),
         exit = shrinkVertically(motion()) + fadeOut(motion(MOTION_SHORT)),
     ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 3.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (failed != null) scheme.errorContainer else scheme.surfaceContainerHigh)
-                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        val total = batch.total
+        val sending = state == UploadBatch.State.Sending && total > 0
+        TransferCard(
+            when (state) {
+                UploadBatch.State.Sent -> Icons.Rounded.CheckCircle
+                is UploadBatch.State.Failed -> Icons.Rounded.ErrorOutline
+                else -> Icons.Rounded.Upload
+            },
+            when (state) {
+                UploadBatch.State.Preparing -> "Getting ${batch.label} ready…"
+                UploadBatch.State.Sending -> "Sending ${batch.label}"
+                UploadBatch.State.Sent -> "Sent ${batch.label}"
+                is UploadBatch.State.Failed -> state.message
+            },
+            if (sending) progressText(batch.sent, total) else null,
+            when {
+                sending -> TransferBar.Part(batch.sent.toFloat() / total)
+                state == UploadBatch.State.Sending || state == UploadBatch.State.Preparing -> TransferBar.Unknown
+                else -> TransferBar.None
+            },
+            failed = failed != null,
+            iconTint = if (state == UploadBatch.State.Sent) scheme.primary else null,
         ) {
             val tint = if (failed != null) scheme.onErrorContainer else scheme.onSurfaceVariant
-            Icon(
-                when (state) {
-                    UploadBatch.State.Sent -> Icons.Rounded.CheckCircle
-                    is UploadBatch.State.Failed -> Icons.Rounded.ErrorOutline
-                    else -> Icons.Rounded.Upload
-                },
-                null,
-                Modifier.size(18.dp),
-                tint = if (state == UploadBatch.State.Sent) scheme.primary else tint,
-            )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    when (state) {
-                        UploadBatch.State.Preparing -> "Getting ${batch.label} ready…"
-                        UploadBatch.State.Sending -> "Sending ${batch.label}"
-                        UploadBatch.State.Sent -> "Sent ${batch.label}"
-                        is UploadBatch.State.Failed -> state.message
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (failed != null) scheme.onErrorContainer else scheme.onSurface,
-                    maxLines = if (failed != null) 3 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (state == UploadBatch.State.Sending || state == UploadBatch.State.Preparing) {
-                    val total = batch.total
-                    if (state == UploadBatch.State.Sending && total > 0) {
-                        Text(
-                            progressText(batch.sent, total),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                        LinearProgressIndicator(
-                            progress = { (batch.sent.toFloat() / total).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
-                        )
-                    } else {
-                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp))
-                    }
-                }
-            }
             if (failed != null) {
                 TextButton(onClick = {
                     val app = controller.app

@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
@@ -68,11 +69,12 @@ internal fun visitPlace(serverId: String, sessionId: String, windowId: String?, 
 /**
  * One search over every session, window and pane on every connected server. It reads only what
  * Compy already holds, so the list follows each letter typed without asking the servers anything.
- * What needs you and what you used lately come first; tapping a row goes there.
+ * What needs you and what you used lately come first; tapping a row goes there. With [onFolder],
+ * a search also finds the folders gone to lately, and picking one hands it there.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GoToAnything(app: AppState, onClose: () -> Unit) {
+fun GoToAnything(app: AppState, onFolder: ((String) -> Unit)? = null, onClose: () -> Unit) {
     val connections by app.connections.collectAsStateWithLifecycle()
     val selection by app.selection.collectAsStateWithLifecycle()
     val servers = connections.values.toList()
@@ -96,8 +98,10 @@ fun GoToAnything(app: AppState, onClose: () -> Unit) {
             attentionAll += attention
         }
     }
-    val places = remember(gathered.toList(), selection) {
-        GoToRanking.places(gathered, selection?.serverId, selection?.sessionId, recentPlaces)
+    val settings by app.settings.collectAsStateWithLifecycle()
+    val folders = if (onFolder != null) settings.recentFolders else emptyList()
+    val places = remember(gathered.toList(), selection, folders) {
+        GoToRanking.places(gathered, selection?.serverId, selection?.sessionId, recentPlaces) + GoToRanking.folderPlaces(folders)
     }
     var query by remember { mutableStateOf("") }
     val shown = remember(query, places) { GoToRanking.rank(query, places) }
@@ -111,7 +115,7 @@ fun GoToAnything(app: AppState, onClose: () -> Unit) {
     fun pick(place: Place) {
         haptics.confirm()
         onClose()
-        go(app, place)
+        if (place.kind == PlaceKind.Folder) place.path?.let { onFolder?.invoke(it) } else go(app, place)
     }
 
     ModalBottomSheet(
@@ -156,7 +160,7 @@ fun GoToAnything(app: AppState, onClose: () -> Unit) {
                 }
                 if (shown.isEmpty()) {
                     item(key = "empty") {
-                        if (places.isEmpty()) {
+                        if (places.none { it.kind != PlaceKind.Folder }) {
                             EmptyState(Icons.Rounded.LinkOff, "Nothing to go to yet", "Connect to a server first", Modifier.fillMaxWidth().animateItem())
                         } else {
                             EmptyState(Icons.Rounded.SearchOff, "Nothing matches \u201c${query.trim()}\u201d", "Try fewer letters, or part of a folder or program name", Modifier.fillMaxWidth().animateItem())
@@ -181,6 +185,7 @@ private fun go(app: AppState, place: Place) {
         }
         PlaceKind.Pane -> place.blockId?.let { app.revealPane(connection, place.sessionId, it) }
         PlaceKind.Detached -> app.showDetached(place.sessionId)
+        PlaceKind.Folder -> Unit
     }
     visitPlace(place.serverId, place.sessionId, place.windowId, place.blockId)
 }
@@ -205,7 +210,11 @@ private fun PlaceRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            if (place.kind == PlaceKind.Detached && place.icon.isEmpty()) {
+            if (place.kind == PlaceKind.Folder) {
+                Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Folder, null, Modifier.size(22.dp), tint = scheme.primary)
+                }
+            } else if (place.kind == PlaceKind.Detached && place.icon.isEmpty()) {
                 Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.LinkOff, null, Modifier.size(22.dp), tint = scheme.onSurfaceVariant)
                 }
@@ -217,7 +226,7 @@ private fun PlaceRow(
         Column(Modifier.padding(start = 14.dp).weight(1f)) {
             Text(place.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (place.detail.isNotEmpty()) {
-                Text(place.detail, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(place.detail, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = if (place.kind == PlaceKind.Folder) TextOverflow.StartEllipsis else TextOverflow.Ellipsis)
             }
         }
         Text(

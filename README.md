@@ -22,7 +22,9 @@ or a tablet, with live terminals drawn through libghostty-vt.
   binds do the same here: single keys, sequences such as `ctrl+a` then `c`, and modes. Copy mode
   selects with Vim's keys.
 - **The host's web pages and files.** A tap on a `localhost` link forwards that port to the phone
-  and opens it. A file or a whole folder downloads to the phone.
+  and opens it. A tap on a file a program prints shows it: its text at the line named, a picture,
+  or a PDF page by page, to save, share or open in your editor in a pane beside it. Browse the
+  host's folders, with the ones you used lately at the top, and download a whole folder.
 - **Fast terminals.** Text is drawn with libghostty-vt, with scrollback, find, links and your own
   font. A key bar and a command palette make them usable by touch.
 - **An eye on your agents.** The Activity view sorts every pane into Needs you, Errors, Working,

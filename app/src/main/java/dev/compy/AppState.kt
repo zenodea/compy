@@ -18,6 +18,7 @@ import dev.compy.data.Settings
 import dev.compy.data.SettingsStore
 import dev.compy.rex.ConnectionState
 import dev.compy.rex.FetchProgress
+import dev.compy.rex.keptText
 import dev.compy.rex.summary
 import dev.compy.system.DownloadsSink
 import dev.compy.rex.ServerConfig
@@ -448,10 +449,12 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
                 val fetched = connection.fetch(sessionId, blockId, path, DownloadsSink(context)) { _download.value = it }
                 notice(fetched.summary())
             } catch (e: CancellationException) {
-                notice("Download stopped")
+                // What came whole stays, which is worth saying when it's half a folder.
+                notice("Download stopped" + _download.value.keptText())
                 throw e
             } catch (e: Exception) {
-                notice(e.message ?: "Couldn't download that")
+                val why = e.message?.takeIf { it.isNotBlank() } ?: "Couldn't download that"
+                notice(if (e is dev.compy.rex.RexError && e.code == "no_room") why else why.trimEnd('.') + _download.value.keptText())
             } finally {
                 _download.value = null
             }

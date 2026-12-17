@@ -41,10 +41,16 @@ interface FetchSink {
 
     /** A new file called [name], inside the folders of [under] from the outermost in. */
     fun create(under: List<String>, name: String): FetchFile
+
+    /** How many bytes there is room for. */
+    fun room(): Long = Long.MAX_VALUE
 }
 
-/** How far a fetch has got. [total] is the size of the file arriving now, or -1 when the server didn't say. */
-data class FetchProgress(val name: String, val folder: Boolean, val files: Int, val skipped: Int, val bytes: Long, val total: Long)
+/**
+ * How far a fetch has got. [total] is the size of the file arriving now, or -1 when the server
+ * didn't say. In a folder, [current] is the name of the file arriving now.
+ */
+data class FetchProgress(val name: String, val folder: Boolean, val files: Int, val skipped: Int, val bytes: Long, val total: Long, val current: String = "")
 
 /** A size in the unit that reads best: "812 B", "4.2 MB". */
 fun sizeText(bytes: Long): String = when {
@@ -52,13 +58,6 @@ fun sizeText(bytes: Long): String = when {
     bytes < 1024 * 1024 -> "${bytes / 1024} KB"
     bytes < 1024L * 1024 * 1024 -> "%.1f MB".format(java.util.Locale.ROOT, bytes / (1024.0 * 1024))
     else -> "%.2f GB".format(java.util.Locale.ROOT, bytes / (1024.0 * 1024 * 1024))
-}
-
-/** What to say while a fetch runs: how much of the file has come, or how many of a folder's files. */
-fun FetchProgress.summary(): String = when {
-    folder -> name + " · " + (if (files == 1) "1 file" else "$files files") + " so far"
-    total > 0 -> "$name · ${sizeText(bytes)} of ${sizeText(total)}"
-    else -> "$name · ${sizeText(bytes)}"
 }
 
 /** What to say when a fetch is done. */
@@ -70,6 +69,28 @@ fun Fetched.summary(): String {
         else -> ". $skipped items couldn't be read and were left out"
     }
     return "Saved to Downloads: $what$passed"
+}
+
+/** The line under a download's name while it runs: the file's progress, or a folder's count and the file arriving. */
+fun FetchProgress.detail(): String = when {
+    folder -> listOfNotNull(
+        when (files) {
+            0 -> null
+            1 -> "1 file"
+            else -> "$files files"
+        },
+        current.takeIf { it.isNotEmpty() }?.let { if (total > 1024 * 1024) "$it, ${sizeText(bytes)} of ${sizeText(total)}" else it },
+    ).joinToString(" · ")
+    total > 0 -> "${sizeText(bytes)} of ${sizeText(total)}"
+    bytes > 0 -> sizeText(bytes)
+    else -> "Starting…"
+}
+
+/** What to add when a fetch stopped early: the folder's files that were kept, if any. */
+fun FetchProgress?.keptText(): String = when {
+    this == null || !folder || files == 0 -> ""
+    files == 1 -> ". 1 file was saved to Downloads/$name"
+    else -> ". $files files were saved to Downloads/$name"
 }
 
 /** What a finished fetch brought: [name] as it was saved, how many files, and how many were passed over. */
@@ -109,6 +130,10 @@ internal suspend fun fetchPath(
         control.call("session.attach", buildJsonObject { put("session_id", sessionId) })
         val fetch = Fetch(http, baseUrl, control, sessionId, blockId, sink, onProgress)
         return fetch.run(path)
+    } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+        // A server that stopped answering, as when the phone's network went away. Said as a
+        // failure, not as the cancelling it is underneath, which would read as Stop pressed.
+        throw RexError("disconnected", "Lost the connection to the server", 0)
     } finally {
         control.close()
     }
@@ -142,12 +167,21 @@ private class Fetch(
         }
         val top = list(path) ?: throw RexError("not_found", "There is no file or folder at that path that Rex can read", 0)
         val name = sink.folder(safeFetchName(top.path.trimEnd('/').substringAfterLast('/')) ?: "download")
-        // Folders still to walk: where each is on the host, and where its files go here.
-        val waiting = ArrayDeque<Pair<DirPage, List<String>>>()
-        waiting += top to listOf(name)
+        // Folders still to walk: where each is on the host, and where its files go here. Only
+        // their paths wait, and each is listed when its turn comes, so a huge tree is never
+        // held in memory all at once.
+        val waiting = ArrayDeque<Pair<String, List<String>>>()
+        var first: DirPage? = top
+        waiting += top.path to listOf(name)
         while (waiting.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
-            val (page, under) = waiting.removeFirst()
+            val (folderAt, under) = waiting.removeFirst()
+            val page = first ?: list(folderAt)
+            first = null
+            if (page == null) {
+                skipped++
+                continue
+            }
             if (page.truncated) skipped++
             for (entry in page.entries) {
                 currentCoroutineContext().ensureActive()
@@ -168,8 +202,7 @@ private class Fetch(
                 } else if (entry.symlink) {
                     skipped++
                 } else {
-                    val inner = list(at)
-                    if (inner == null) skipped++ else waiting += inner to (under + safe)
+                    waiting += at to (under + safe)
                 }
             }
         }
@@ -192,6 +225,16 @@ private class Fetch(
     private suspend fun file(begun: JsonObject, under: List<String>, name: String, shown: String, folder: Boolean): Boolean {
         val ticket = begun["ticket"].str() ?: return false
         val total = begun["size"].long() ?: -1
+        // A full phone stops the whole fetch: every file after this one would fail the same way.
+        val room = sink.room() - ROOM_MARGIN
+        if (total > room) {
+            val kept = when (files) {
+                0 -> ""
+                1 -> " 1 file was saved before it."
+                else -> " $files files were saved before it."
+            }
+            throw RexError("no_room", "There isn't room on the phone for $name.$kept", 0)
+        }
         // Out of room, or a name the phone won't take: this file is passed over, not the whole fetch.
         val target = try {
             sink.create(under, name)
@@ -199,13 +242,13 @@ private class Fetch(
             return false
         }
         val arrived = AtomicLong(0)
-        val report = { onProgress(FetchProgress(shown, folder, files, skipped, arrived.get(), total)) }
+        val report = { onProgress(FetchProgress(shown, folder, files, skipped, arrived.get(), total, if (folder) name else "")) }
         report()
         // Each file streams the way a single file from the file sheet does, so there is one way
         // of receiving a file's bytes in the app.
         var whole = false
         try {
-            whole = FileDownload.receive(http, baseUrl, ticket, target.out, limit = Long.MAX_VALUE) {
+            whole = FileDownload.receive(http, baseUrl, ticket, target.out, limit = room) {
                 arrived.set(it)
                 report()
             }.whole
@@ -251,5 +294,7 @@ private class Fetch(
 
     private companion object {
         const val LIST_LIMIT = 100_000
+        /** Left free on the phone, so a download never fills it to the brim. */
+        const val ROOM_MARGIN = 256L * 1024 * 1024
     }
 }

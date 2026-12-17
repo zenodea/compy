@@ -56,6 +56,9 @@ class DownloadsSink(private val context: Context) : FetchSink {
         return Saved(uri, out)
     }
 
+    override fun room(): Long =
+        runCatching { android.os.StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE)
+
     private inner class Saved(private val uri: Uri, override val out: OutputStream) : FetchFile {
         override fun keep() {
             resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)

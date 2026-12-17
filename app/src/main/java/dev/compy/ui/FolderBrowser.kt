@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOff
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.rex.RemoteEntry
 import dev.compy.rex.RemoteListing
 import dev.compy.rex.homeShort
@@ -83,6 +85,8 @@ internal fun FolderBrowser(files: PaneFiles, request: BrowseRequest) {
     var loading by remember(request) { mutableStateOf(true) }
     var filter by remember(request) { mutableStateOf("") }
     val close = { files.browser = null }
+    val controller = files.controller
+    val settings by controller.app.settings.collectAsStateWithLifecycle()
 
     LaunchedEffect(request, path) {
         loading = true
@@ -160,6 +164,26 @@ internal fun FolderBrowser(files: PaneFiles, request: BrowseRequest) {
                     overflow = TextOverflow.StartEllipsis,
                 )
                 RoundButton(Icons.Rounded.Home, "Home folder", size = 48.dp, filled = false) { path = here?.home ?: "~" }
+                // The folder shown and all that is in it, to the phone's Downloads. It carries on
+                // with its progress over the app once the browser is closed.
+                val readable = here?.status == "ok" && !loading
+                RoundButton(
+                    Icons.Rounded.Download,
+                    "Download this folder",
+                    size = 48.dp,
+                    filled = false,
+                    tint = if (readable) scheme.onSurface else scheme.onSurface.copy(alpha = 0.38f),
+                ) {
+                    if (!readable) return@RoundButton
+                    val folder = here?.takeIf { it.status == "ok" }?.path ?: return@RoundButton
+                    haptics.confirm()
+                    controller.app.download(controller.connection, controller.sessionId, request.blockId, folder)
+                    close()
+                }
+            }
+            RecentFolderChips(settings.recentFolders, listing?.path, listing?.home) {
+                haptics.tick()
+                path = it
             }
             FilterField(filter) { filter = it }
             // Gives up height to the keyboard, so the button under it stays on the sheet.
@@ -205,7 +229,7 @@ internal fun FolderBrowser(files: PaneFiles, request: BrowseRequest) {
                     onClick = {
                         val folder = here?.path ?: return@Button
                         haptics.confirm()
-                        if (request.mode == BrowseMode.GoTo) files.goTo(request.blockId, folder) else files.insertPath(request.blockId, folder)
+                        if (request.mode == BrowseMode.GoTo) files.goTo(request.blockId, folder) else files.insertPath(request.blockId, folder, folder = folder)
                         close()
                     },
                     enabled = here != null,

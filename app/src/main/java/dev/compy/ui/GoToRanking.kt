@@ -8,7 +8,7 @@ import dev.compy.rex.WindowView
 import dev.compy.rex.asWindow
 
 /** What a row in Go to Anything takes you to. */
-internal enum class PlaceKind(val label: String) { Session("Session"), Tab("Window"), Pane("Pane"), Detached("Detached") }
+internal enum class PlaceKind(val label: String) { Session("Session"), Tab("Window"), Pane("Pane"), Detached("Detached"), Folder("Folder") }
 
 /** A text Go to Anything searches, and how much a match in it counts, in percent. */
 internal data class SearchField(val text: String, val weight: Int)
@@ -33,8 +33,10 @@ internal data class Place(
     val recent: Int,
     /** It is what's on screen now, which is the one place you don't need to go. */
     val current: Boolean,
+    /** A recent folder's whole path. */
+    val path: String? = null,
 ) {
-    val key: String get() = "${kind.name}|$serverId|${blockId ?: windowId ?: sessionId}"
+    val key: String get() = "${kind.name}|$serverId|${blockId ?: windowId ?: path ?: sessionId}"
 }
 
 /** Everything one server holds that Go to Anything lists, read from what Compy already knows. */
@@ -169,12 +171,47 @@ internal object GoToRanking {
 
     /**
      * The places that match [query], best first. Ties keep the order they came in, which is the
-     * order of the sidebar, so a list doesn't reshuffle between equal rows as you type.
+     * order of the sidebar, so a list doesn't reshuffle between equal rows as you type. Recent
+     * folders only show for a search, and never ahead of a place that needs you.
      */
-    fun rank(query: String, places: List<Place>): List<Place> =
-        places.mapIndexedNotNull { index, place -> textScore(query, place)?.let { Triple(place, it + boost(place), index) } }
+    fun rank(query: String, places: List<Place>): List<Place> {
+        val ranked = places.mapIndexedNotNull { index, place ->
+            if (place.kind == PlaceKind.Folder && query.isBlank()) return@mapIndexedNotNull null
+            textScore(query, place)?.let { Triple(place, it + boost(place), index) }
+        }
             .sortedWith(compareByDescending<Triple<Place, Int, Int>> { it.second }.thenBy { it.third })
             .map { it.first }
+        val lastNeedy = ranked.indexOfLast { it.kind != PlaceKind.Folder && it.urgency >= 2 }
+        if (lastNeedy < 0) return ranked
+        val (folders, others) = ranked.subList(0, lastNeedy + 1).partition { it.kind == PlaceKind.Folder }
+        return others + folders + ranked.subList(lastNeedy + 1, ranked.size)
+    }
+
+    /**
+     * The folders gone to lately, as places that a search can find by their name or path. They
+     * have no state and no recency of their own to lift them, so they sit among the places by
+     * how well they match alone.
+     */
+    fun folderPlaces(folders: List<String>): List<Place> = folders.map { path ->
+        val name = path.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }
+        val short = dev.compy.rex.shortFolder(path) ?: path
+        Place(
+            kind = PlaceKind.Folder,
+            serverId = "",
+            sessionId = "",
+            windowId = null,
+            blockId = null,
+            title = name,
+            detail = short,
+            fields = listOf(SearchField(name, 100), SearchField(short, 60)),
+            blockIds = emptyList(),
+            icon = emptyList(),
+            urgency = 0,
+            recent = -1,
+            current = false,
+            path = path,
+        )
+    }
 
     fun urgency(blockIds: List<String>, statuses: Map<String, ProgramStatus>, attention: Set<String>): Int =
         blockIds.maxOfOrNull { id ->
