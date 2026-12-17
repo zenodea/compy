@@ -75,4 +75,19 @@ class TerminalPathsTest {
         assertNull(file("vscode://file/tmp/x"))
         assertNull(file("#section"))
     }
+
+    // Forms the hold-to-preview path finder of 0.2.22 read, which a tap still finds. Its bare
+    // names, such as README.md, are left out on purpose: a tap would open words by mistake.
+    @Test fun readsWhatTheOlderPathFinderRead() {
+        assertEquals(listOf("docs/guide.md"), paths("see (docs/guide.md), then go"))
+        assertEquals(listOf("my notes/to do.txt"), paths("open 'my notes/to do.txt' now"))
+        val found = TerminalPaths.find(listOf("error in src/main.kt:42: unexpected token"), emptyList()).single()
+        assertEquals("src/main.kt", found.path)
+        assertEquals(42, found.line)
+        val wrapped = TerminalPaths.find(listOf("at app/src/main/java/de", "v/compy/Main.kt:7 here "), listOf(true, false)).single()
+        assertEquals("app/src/main/java/dev/compy/Main.kt", wrapped.path)
+        assertEquals(7, wrapped.line)
+        assertEquals(TerminalPaths.FileLink("/home/me/my work/a.kt", null), TerminalPaths.fromHref("file:///home/me/my%20work/a.kt"))
+        assertEquals(TerminalPaths.FileLink("/home/me/a.kt", 42), TerminalPaths.fromHref("file://laptop/home/me/a.kt#L42-L50"))
+    }
 }

@@ -42,7 +42,10 @@ suspend fun uploadFiles(context: Context, uris: List<Uri>, shrink: Boolean = fal
                 }
             }
         }
-        val fileName = pickerName(context, uri, name) ?: name?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "file-${i + 1}"
+        val plainName = pickerName(context, uri, name) ?: name?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "file-${i + 1}"
+        // A picture copied to the clipboard often has no name of its own. Without an ending, the
+        // program that is handed its path couldn't tell that it is a picture.
+        val fileName = withExtension(plainName, runCatching { resolver.getType(uri) }.getOrNull())
         val known = size
         val smaller = if (shrink && PhotoShrink.shrinks(mimeOf(context, uri, fileName))) PhotoShrink.shrink(context, uri, known ?: 0, dir) else null
         when {
@@ -83,6 +86,18 @@ private fun pickerName(context: Context, uri: Uri, given: String?): String? {
 fun mimeOf(context: Context, uri: Uri, name: String): String? =
     runCatching { context.contentResolver.getType(uri) }.getOrNull()
         ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+
+/** A file's name with the ending its kind goes by, when the name has none: `image/png` makes `clip` into `clip.png`. */
+internal fun withExtension(name: String, mimeType: String?): String {
+    if ('.' in name.trimStart('.')) return name
+    val extension = when (mimeType) {
+        null -> null
+        "image/jpeg" -> "jpg"
+        "text/plain" -> "txt"
+        else -> mimeType.substringAfter('/', "").substringBefore('+').takeIf { it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() } && it != "*" }
+    }
+    return if (extension == null) name else "$name.$extension"
+}
 
 /** "photo.jpg", or "3 files". */
 fun uploadLabel(files: List<UploadFile>): String = if (files.size == 1) files[0].name else "${files.size} files"

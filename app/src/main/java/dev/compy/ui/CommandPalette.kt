@@ -172,6 +172,14 @@ fun CommandPalette(
         add("Compose a message", "composer voice long", onCompose)
         add("Quick look", "links files paths urls open browser screen") { controller.openQuickLook() }
         focused?.let { block ->
+            add("Paste", "clipboard picture image screenshot file attach upload") { controller.pasteClipboard(block) }
+            add("Copy mode", "select keyboard vim yank scrollback history cursor") { controller.copyMode(block) }
+            add("Rename pane", "label name") { controller.sheet = WorkspaceController.Sheet.RenamePane(block) }
+            if (paneCount > 1) {
+                add("Close other panes", "kill only") {
+                    window?.blocks?.filter { it.id != block }?.forEach { connection.closeBlock(session, it.id, onMessage) }
+                }
+            }
             add("Save this pane to read offline", "history keep archive download export later") { controller.savePane(block) }
             add("Share a picture of this pane", "screenshot image send export") { controller.sharePicture(block) }
             add("Insert photo…", "picture image gallery upload attach send path") { controller.insert?.photos(InsertTarget(block)) }
@@ -182,7 +190,7 @@ fun CommandPalette(
             }
             add("Split right", "pane new") { connection.newSplit(session, block, horizontal = true, onError = onMessage) }
             add("Split down", "pane new") { connection.newSplit(session, block, horizontal = false, onError = onMessage) }
-            if (paneCount > 1) add(if (zoomed) "Show all panes" else "Zoom pane", "maximize") { controller.zoomPane(block, !zoomed) }
+            if (paneCount > 1) add(if (zoomed) "Show all panes" else "Zoom pane", "maximize one at a time swipe fill screen") { controller.toggleZoom(window) }
             add("Close pane", "kill") { connection.closeBlock(session, block, onMessage) }
         }
         if ((window?.tiledLayer?.blocks?.size ?: 0) > 1) add("Arrange panes", "move swap layout", onArrange)
@@ -201,6 +209,8 @@ fun CommandPalette(
         }
         moves.filterNot { it.first }.forEach { add(it.title, it.search, it.run) }
         add("Change theme…", "colors colours appearance dark light palette import ghostty iterm") { ThemePicker.show() }
+        // Asks first, as ending it from anywhere else does.
+        add("End session…", "close kill quit destroy") { controller.sheet = WorkspaceController.Sheet.EndSession }
     }
     val all = own + keymap?.let { rexCommands(it, controller, onMessage, onClose) }.orEmpty()
     val shown = if (query.isBlank()) {
@@ -354,6 +364,8 @@ fun FindBar(controller: WorkspaceController, onClose: () -> Unit) {
     fun step(older: Boolean) {
         if (total > 0) index = view?.searchStep(older) ?: -1
     }
+    // A key bound on the host to the next or previous match steps the bar as its arrows do.
+    LaunchedEffect(Unit) { controller.findSteps.collect { step(it) } }
     Row(
         Modifier
             .fillMaxWidth()

@@ -63,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.AppState
 import dev.compy.Selection
+import dev.compy.data.Grouping
+import dev.compy.data.boardGroup
 import dev.compy.rex.ProgramStatus
 import dev.compy.rex.ServerConnection
 import kotlinx.coroutines.delay
@@ -150,9 +152,9 @@ internal object BoardRules {
         }
     }
 
-    /** The order of a column's cards: by session when grouped, then the latest change first. */
-    fun <T> sorted(cards: List<T>, bySession: Boolean, rank: (T) -> Int, since: (T) -> Long): List<T> =
-        if (bySession) cards.sortedWith(compareBy<T> { rank(it) }.thenByDescending { since(it) }) else cards.sortedByDescending { since(it) }
+    /** The order of a column's cards: by their group when grouped, then the latest change first. */
+    fun <T> sorted(cards: List<T>, grouped: Boolean, rank: (T) -> Int, since: (T) -> Long): List<T> =
+        if (grouped) cards.sortedWith(compareBy<T> { rank(it) }.thenByDescending { since(it) }) else cards.sortedByDescending { since(it) }
 }
 
 private class BoardCard(
@@ -161,6 +163,10 @@ private class BoardCard(
     val sessionLabel: String,
     /** Where the card's session comes in the session list. */
     val sessionRank: Int,
+    val hostLabel: String,
+    val hostIcon: String?,
+    /** Where the card's host comes in the list of servers. */
+    val hostRank: Int,
     val blockId: String,
     val column: BoardColumn,
     val title: String,
@@ -173,6 +179,9 @@ private class BoardCard(
 ) {
     val key get() = "${connection.config.id}-$blockId"
     val since get() = status?.since ?: 0L
+
+    /** Where the card comes among the groups of [grouping], and the same for every card of one group. */
+    fun rank(grouping: Grouping): Int = if (grouping == Grouping.Host) hostRank else sessionRank
 }
 
 /** Every agent pane on every server as a card. */
@@ -180,8 +189,10 @@ private class BoardCard(
 private fun boardCards(servers: List<ServerConnection>): List<BoardCard> {
     val cards = mutableListOf<BoardCard>()
     var rank = 0
-    for (connection in servers) {
+    for ((hostRank, connection) in servers.withIndex()) {
         key(connection.config.id) {
+            val hostLabel by connection.label.collectAsState()
+            val hostIcon by connection.icon.collectAsState()
             val sessions by connection.sessions.collectAsState()
             val views by connection.views.collectAsState()
             val statuses by connection.statuses.collectAsState()
@@ -203,6 +214,9 @@ private fun boardCards(servers: List<ServerConnection>): List<BoardCard> {
                         sessionId = session.id,
                         sessionLabel = session.label.ifEmpty { "session" },
                         sessionRank = rank,
+                        hostLabel = hostLabel,
+                        hostIcon = hostIcon,
+                        hostRank = hostRank,
                         blockId = block.id,
                         column = BoardRules.column(status),
                         title = BoardRules.title(status, process, titles[block.id]),
@@ -229,10 +243,10 @@ private fun boardCards(servers: List<ServerConnection>): List<BoardCard> {
 fun AgentBoard(app: AppState, onBack: () -> Unit, onOpened: () -> Unit) {
     val connections by app.connections.collectAsStateWithLifecycle()
     val settings by app.settings.collectAsStateWithLifecycle()
-    val bySession = settings.boardBySession
+    val grouping = settings.boardGroup
     val cards = boardCards(connections.values.toList())
     val byColumn = BoardColumn.entries.associateWith { column ->
-        BoardRules.sorted(cards.filter { it.column == column }, bySession, { it.sessionRank }, { it.since })
+        BoardRules.sorted(cards.filter { it.column == column }, grouping != Grouping.None, { it.rank(grouping) }, { it.since })
     }
     val scheme = MaterialTheme.colorScheme
     // "4 min" on each card is kept up to date while the board is open.
@@ -250,22 +264,35 @@ fun AgentBoard(app: AppState, onBack: () -> Unit, onOpened: () -> Unit) {
     }
     PredictiveBackSurface(onBack = onBack) {
         Column(Modifier.fillMaxSize().background(scheme.background).statusBarsPadding().navigationBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", filled = false, onClick = onBack)
-                Text("Agents", Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.titleLarge)
-                // All cards in one run per column, or under the name of the session each is in.
-                SingleChoiceSegmentedButtonRow(Modifier.padding(end = 4.dp)) {
-                    listOf(false to "All", true to "By session").forEachIndexed { i, (grouped, label) ->
+            // All cards in one run per column, or under the name of the session or the host each is on.
+            // With one server every card is on the same host, so that choice is left out.
+            val byHost = connections.size > 1 || grouping == Grouping.Host
+            val choices = listOfNotNull(
+                Grouping.None to "All",
+                Grouping.Session to "By session",
+                (Grouping.Host to "By host").takeIf { byHost },
+            )
+            val groupings = @Composable { modifier: Modifier ->
+                SingleChoiceSegmentedButtonRow(modifier) {
+                    choices.forEachIndexed { i, (grouped, label) ->
                         SegmentedButton(
-                            selected = bySession == grouped,
-                            onClick = { app.updateSettings { it.copy(boardBySession = grouped) } },
-                            shape = SegmentedButtonDefaults.itemShape(i, 2),
+                            selected = grouping == grouped,
+                            // The old setting too, which is the one an earlier build of Compy reads.
+                            onClick = { app.updateSettings { it.copy(boardGrouping = grouped, boardBySession = grouped == Grouping.Session) } },
+                            shape = SegmentedButtonDefaults.itemShape(i, choices.size),
                             icon = {},
                             label = { Text(label, maxLines = 1) },
                         )
                     }
                 }
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", filled = false, onClick = onBack)
+                Text("Agents", Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1)
+                if (!byHost) groupings(Modifier.padding(end = 4.dp))
+            }
+            // Three choices don't fit beside the title on a phone, so they get a line of their own.
+            if (byHost) groupings(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 if (maxWidth >= 720.dp) {
                     Row(Modifier.fillMaxSize().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -284,7 +311,7 @@ fun AgentBoard(app: AppState, onBack: () -> Unit, onOpened: () -> Unit) {
                                     Text(column.title, Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.titleSmall)
                                     Text(list.size.toString(), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
                                 }
-                                CardList(column, list, bySession, now, open)
+                                CardList(column, list, grouping, now, open)
                             }
                         }
                     }
@@ -298,7 +325,7 @@ fun AgentBoard(app: AppState, onBack: () -> Unit, onOpened: () -> Unit) {
                         }
                         HorizontalPager(pager, Modifier.fillMaxSize().padding(top = 8.dp), pageSpacing = 8.dp) { page ->
                             val column = BoardColumn.entries[page]
-                            CardList(column, byColumn[column].orEmpty(), bySession, now, open)
+                            CardList(column, byColumn[column].orEmpty(), grouping, now, open)
                         }
                     }
                 }
@@ -400,7 +427,7 @@ private val BoardColumn.icon: ImageVector
     }
 
 @Composable
-private fun CardList(column: BoardColumn, cards: List<BoardCard>, bySession: Boolean, now: Long, onOpen: (BoardCard) -> Unit) {
+private fun CardList(column: BoardColumn, cards: List<BoardCard>, grouping: Grouping, now: Long, onOpen: (BoardCard) -> Unit) {
     if (cards.isEmpty()) {
         EmptyState(column.icon, column.empty, column.hint)
         return
@@ -412,24 +439,35 @@ private fun CardList(column: BoardColumn, cards: List<BoardCard>, bySession: Boo
     ) {
         var lastRank = -1
         cards.forEach { card ->
-            // With grouping on, each session's cards come under its name, in the session list's order.
-            if (bySession && card.sessionRank != lastRank) {
-                lastRank = card.sessionRank
-                item(key = "session-${card.sessionRank}") {
-                    Text(
-                        card.sessionLabel,
-                        Modifier
-                            .animateItem(fadeInSpec = Motion.enter(), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit())
-                            .padding(start = 6.dp, top = 4.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            // With grouping on, each session's or host's cards come under its name, in the order of the sidebar.
+            val rank = card.rank(grouping)
+            if (grouping != Grouping.None && rank != lastRank) {
+                lastRank = rank
+                item(key = "${grouping.name}-$rank") {
+                    if (grouping == Grouping.Host) {
+                        HostHeading(
+                            card.hostIcon,
+                            card.hostLabel,
+                            Modifier
+                                .animateItem(fadeInSpec = Motion.enter(), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit())
+                                .padding(start = 6.dp, top = 4.dp),
+                        )
+                    } else {
+                        Text(
+                            card.sessionLabel,
+                            Modifier
+                                .animateItem(fadeInSpec = Motion.enter(), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit())
+                                .padding(start = 6.dp, top = 4.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             item(key = card.key) {
-                Card(card, bySession, now, Modifier.animateItem(fadeInSpec = Motion.enter(), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit()), onOpen)
+                Card(card, grouping == Grouping.Session, now, Modifier.animateItem(fadeInSpec = Motion.enter(), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit()), onOpen)
             }
         }
     }

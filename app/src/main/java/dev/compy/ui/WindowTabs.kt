@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.rex.SessionView
+import dev.compy.rex.tabMoveTarget
 import dev.compy.rex.WindowView
 
 private val TAB_HEIGHT = 48.dp
@@ -173,6 +174,14 @@ internal fun WindowTabs(controller: WorkspaceController, view: SessionView, onMe
                                 menuFor = null
                                 renaming = window
                             })
+                            // Windows keep their order on the server, so another device sees the move too.
+                            listOf(false to "Move left", true to "Move right").forEach { (forward, name) ->
+                                val move = view.tabMoveTarget(window.id, forward)
+                                DropdownMenuItem(text = { Text(name) }, enabled = move != null, onClick = {
+                                    menuFor = null
+                                    move?.let { connection.moveWindow(controller.sessionId, window.id, it.beforeWindowId, onMessage) }
+                                })
+                            }
                             val muted = window.id in settings.mutedTabs
                             DropdownMenuItem(text = { Text(if (muted) "Unmute alerts" else "Mute alerts") }, onClick = {
                                 menuFor = null

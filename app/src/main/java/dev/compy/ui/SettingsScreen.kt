@@ -271,6 +271,7 @@ private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> 
     val settings by app.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showLicenses by remember { mutableStateOf(false) }
+    var editingEditor by remember { mutableStateOf(false) }
     val update: ((Settings) -> Settings) -> Unit = { app.updateSettings(it) }
     // Counts returns to this screen, so what Android allows is read again after a trip to its settings.
     var resumes by remember { mutableIntStateOf(0) }
@@ -443,6 +444,7 @@ private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> 
                         update { it.copy(pasteWarning = on) }
                     }
                     Row2("Key bar", "Reorder keys, add your own and arrange pages", onClick = onEditKeyBar)
+                    Row2("Editor command", "Opens a file from its sheet, in a new pane on the host: ${settings.editorCommand}", onClick = { editingEditor = true })
                     SwitchRow("Vibrate on touch", "A light tap for keys, switches and drags", settings.haptics) { on ->
                         update { it.copy(haptics = on) }
                     }
@@ -513,6 +515,12 @@ private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> 
                     Row2("Open source licenses", onClick = { showLicenses = true })
                 }
             }
+        }
+    }
+    if (editingEditor) {
+        RenameDialog("Editor command", settings.editorCommand, onDismiss = { editingEditor = false }) { command ->
+            editingEditor = false
+            update { it.copy(editorCommand = command) }
         }
     }
     if (showLicenses) {

@@ -124,4 +124,67 @@ class PortForwardTest {
         )
         assertEquals(listOf("b1"), blocks.map { it.id })
     }
+
+    // The cases the release line took from Renux, run against this implementation. Where the two
+    // differ on purpose it is said: a link with no port means its scheme's usual one here, and an
+    // IPv6 host is kept without its brackets.
+    @Test
+    fun renuxsLinkCasesForwardAndRefuseTheSame() {
+        listOf("http://localhost:3000", "https://LOCALHOST:443/x?q=1#top", "http://127.0.0.1:8000", "http://[::1]:8000", "http://0.0.0.0:8000").forEach {
+            assertTrue(it, ForwardTarget.loopbackLink(it) != null)
+        }
+        listOf(
+            "http://1234", "http://localhost:0", "http://localhost:65536", "http://localhost:-1", "http://localhost:abc",
+            "http://localhost.evil:3000", "http://localhost:3000@evil:80", "http://user@localhost:80", "http://[::1]:3000evil", "http://::1:3000",
+            "file://localhost:3000/a", "localhost:3000", "http://:3000", "http://local%68ost:3000",
+            "https://example.com:8443/", "http://localhost:99999999999",
+        ).forEach { assertNull(it, ForwardTarget.loopbackLink(it)) }
+        // Renux refuses a link with a line break after it. Here what is around a link is trimmed
+        // first, as the text it is found in can end a line just after it.
+        assertEquals(ForwardTarget("localhost", 80), ForwardTarget.loopbackLink("http://localhost:80\n"))
+    }
+
+    @Test
+    fun renuxsTypedTargetCases() {
+        assertEquals(ForwardTarget("dev.internal", 8080), ForwardTarget.parse("dev.internal:8080"))
+        val ipv6 = ForwardTarget.parse("[::1]:65535")!!
+        assertEquals("::1", ipv6.host)
+        assertEquals(65535, ipv6.port)
+        assertEquals("localhost", ipv6.dialHost)
+        assertEquals("localhost", ForwardTarget.parse("0.0.0.0:8000")!!.dialHost)
+        listOf("", "0", "65536", "-1", ":80", "[]:80", "localhost:80/extra", "user@host:80", "host:80 trailing", "host:80\u0000").forEach {
+            assertNull(it, ForwardTarget.parse(it))
+        }
+    }
+
+    @Test
+    fun renuxsCasesOpenTheSamePageThroughTheForward() {
+        mapOf(
+            "http://localhost:3000" to "http://127.0.0.1:4567",
+            "https://[::1]:8000/a%2Fb?q=x%26y#top" to "https://127.0.0.1:4567/a%2Fb?q=x%26y#top",
+            "http://0.0.0.0:8000?x=1" to "http://127.0.0.1:4567?x=1",
+            "3000" to "http://127.0.0.1:4567",
+            "dev.internal:8080" to "http://127.0.0.1:4567",
+        ).forEach { (from, to) -> assertEquals(to, ForwardTarget.parse(from)!!.localLink(4567)) }
+    }
+
+    @Test
+    fun theReleaseLinesPortsCase() {
+        val reply = parsePorts(
+            json(
+                """{"status":"partial","ports":[
+                {"address":"0.0.0.0","port":3000,"protocol":"tcp","pid":7,"first_seen_at":"2026-12-01T00:00:00Z"},
+                {"address":"::","port":5173,"protocol":"tcp","pid":8,"first_seen_at":"2026-12-01T00:00:00Z"},
+                {"address":"127.0.0.1","port":9000,"protocol":"tcp","first_seen_at":"2026-12-01T00:00:00Z"},
+                {"address":"127.0.0.1","port":53,"protocol":"udp","first_seen_at":"2026-12-01T00:00:00Z"}],
+               "processes":[{"pid":7,"name":"python3","argv0":"python3","script":"server.py"},{"pid":8,"name":"node"}]}""",
+            ),
+        )
+        assertEquals(listOf(3000, 5173, 9000), reply.ports.map { it.port })
+        assertEquals(listOf("python3/server.py", "node", null), reply.ports.map { it.program })
+        // Every address and loopback alike are reached through the host's own localhost.
+        assertEquals(listOf("localhost", "localhost", "localhost"), reply.ports.map { it.target.dialHost })
+        assertFalse(reply.complete)
+        assertTrue(parsePorts(json("""{"status":"ok","ports":[],"processes":[]}""")).complete)
+    }
 }

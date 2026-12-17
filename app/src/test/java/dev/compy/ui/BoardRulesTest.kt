@@ -97,3 +97,20 @@ class BoardRulesTest {
         assertEquals(listOf("mid-a", "old-a", "new-b"), BoardRules.sorted(cards, true, { it.rank }, { it.since }).map { it.name })
     }
 }
+
+class PaneStateTest {
+    private fun status(state: String) = ProgramStatus(state, null, "claude", null)
+
+    @Test
+    fun namesAPanesStateTheMostPressingFirst() {
+        assertEquals(PaneState.Blocked, paneState(status("blocked"), unseen = true))
+        assertEquals(PaneState.Failed, paneState(status("error"), unseen = false))
+        assertEquals(PaneState.Working, paneState(status("working"), unseen = true))
+        assertEquals(PaneState.Done, paneState(status("done"), unseen = false))
+        // Nothing reported, but something new since it was last looked at.
+        assertEquals(PaneState.Unread, paneState(null, unseen = true))
+        assertEquals(PaneState.Unread, paneState(status("idle"), unseen = true))
+        assertNull(paneState(null, unseen = false))
+        assertNull(paneState(status("idle"), unseen = false))
+    }
+}

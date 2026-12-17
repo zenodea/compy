@@ -148,6 +148,8 @@ import dev.compy.rex.ServerConnection
 import dev.compy.rex.SessionView
 import dev.compy.rex.WindowView
 import dev.compy.rex.asWindow
+import dev.compy.rex.paneUnder
+import dev.compy.rex.tabMoveTarget
 
 /** How long a drop target must stay under the finger before it ticks. */
 private const val SPAWN_TICK_SETTLE_MS = 40L
@@ -172,6 +174,11 @@ fun Workspace(
     onShowSidebar: () -> Unit,
     /** Opens the panes kept on the phone to read offline. */
     onOpenSaved: () -> Unit = {},
+    /** Shows the session list, or hides it again where it sits beside the panes. */
+    onToggleSidebar: () -> Unit = onShowSidebar,
+    onOpenSettings: () -> Unit = {},
+    onOpenBoard: () -> Unit = {},
+    onAddServer: () -> Unit = {},
     onMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -186,7 +193,8 @@ fun Workspace(
     // What was just tapped shows at once, before the server answers; see PendingLayout.
     LaunchedEffect(serverView) { controller.settle(serverView) }
     val view = remember(serverView, controller.pending) { controller.shown(serverView) }
-    val window = view?.activeWindow
+    // The window as the phone shows it: zoomed here, one pane fills it, whatever the server's layout says.
+    val window = view?.activeWindow?.let { controller.shown(it) }
     val detachedPanes by connection.detached.collectAsStateWithLifecycle()
     LaunchedEffect(view, detachedPanes) {
         // Not before the layout has loaded, when every pane would look closed.
@@ -217,6 +225,27 @@ fun Workspace(
             app.showDetached(null)
         }
     }
+    // What a key bound on the host, or one of its Lua actions, asks this app to do with the session shown.
+    val ui = rememberUpdated(
+        WorkspaceUi(
+            palette = { palette = true },
+            find = { finding = true },
+            overview = { overview = !overview },
+            sidebar = onToggleSidebar,
+            board = onOpenBoard,
+            settings = onOpenSettings,
+            addHost = onAddServer,
+        ),
+    )
+    DisposableEffect(connection, controller) {
+        val performer = { session: String?, command: dev.compy.rex.ClientCommand ->
+            (session == null || session == sessionId) && perform(command, controller, ui.value)
+        }
+        connection.performer = performer
+        onDispose { if (connection.performer === performer) connection.performer = null }
+    }
+    // What the host's keys do, for a keyboard to act on, kept current as the host's config changes.
+    LaunchedEffect(connection, controller) { connection.keys.collect { map -> map?.let(controller::loadKeymap) } }
     val shownBlocks = window?.shownBlocks?.map { it.id }.orEmpty()
     val minimized = window?.minimizedLayers.orEmpty()
     val tray = remember { MutableTransitionState(minimized.isNotEmpty()) }
@@ -496,6 +525,32 @@ fun Workspace(
                                 val placeable = measurable.measure(constraints.offset(-inset * 2, -inset * 2))
                                 layout(placeable.width + inset * 2, placeable.height + inset * 2) { placeable.place(inset, inset) }
                             }
+                            .twoFingerGestures(
+                                enabled = window != null && overviewClosed && !arranging,
+                                onSwipe = { side ->
+                                    val shown = controller.shown(connection.views.value[sessionId])?.activeWindow
+                                    val went = shown != null && controller.goToward(shown, side)
+                                    // A tick for a pane reached, and a duller one at the window's edge.
+                                    if (went) haptics.tick() else haptics.reject()
+                                },
+                                onTap = { at ->
+                                    val shown = controller.shown(connection.views.value[sessionId])?.activeWindow
+                                    when {
+                                        shown == null -> Unit
+                                        shown.zoomedBlockId != null || controller.zoomedPane(shown) != null -> {
+                                            controller.toggleZoom(shown)
+                                            haptics.confirm()
+                                        }
+                                        shown.shownBlocks.size > 1 -> {
+                                            // The pane under the fingers is the one that fills the screen.
+                                            shown.paneUnder(at.x, at.y)?.let { controller.focus(it) }
+                                            controller.zoom(true)
+                                            haptics.confirm()
+                                        }
+                                        else -> latestMessage.value("This window has one pane, so there is nothing to zoom")
+                                    }
+                                },
+                            )
                             .onGloballyPositioned { areaBounds = it.boundsInRoot() }
                             .graphicsLayer {
                                 val p = overviewProgress.value
@@ -514,6 +569,20 @@ fun Workspace(
                                 }
                             },
                     ) {
+                        // While the phone shows one pane at a time: where it is among the others.
+                        val layout = view?.activeWindow?.takeIf { it.zoomedBlockId == null }
+                        val filling = layout?.let { controller.zoomedPane(it) }
+                        if (layout != null && filling != null && overviewClosed && !arranging) {
+                            val programs by connection.programs.collectAsStateWithLifecycle()
+                            // An agent's pane has its chat button in this corner.
+                            val agent = ProgramNames.candidates(statuses[filling]?.app, programs[filling]).any { it in CHAT_AGENTS }
+                            PaneMap(
+                                layout, filling,
+                                titles = layout.blocks.associate { it.id to BoardRules.title(statuses[it.id], programs[it.id], titles[it.id]) },
+                                onPick = { controller.focus(it) },
+                                modifier = Modifier.align(Alignment.TopEnd).zIndex(2f).padding(top = 8.dp, end = if (agent) 50.dp else 8.dp),
+                            )
+                        }
                         if (window == null) {
                             if (view == null) {
                                 // The session's last layout, as empty panes, until Rex says what it is now.
@@ -537,7 +606,8 @@ fun Workspace(
                                     }
                                 },
                             ) { id ->
-                                val shownWindow = view.windows.firstOrNull { it.id == id } ?: return@AnimatedContent
+                                // Zoomed here, it shows the one pane that fills the phone.
+                                val shownWindow = view.windows.firstOrNull { it.id == id }?.let { controller.shown(it) } ?: return@AnimatedContent
                                 PaneArea(
                                     controller, shownWindow, Modifier.fillMaxSize(),
                                     onPaneTapped = { block ->
@@ -688,6 +758,46 @@ fun Workspace(
         ComposerSheet(controller, settings.composerSendsEnter, onClose = { composer = false })
     }
     controller.quickLook?.let { QuickLookSheet(controller, it) }
+    when (val sheet = controller.sheet) {
+        null -> Unit
+        // The same Go to Anything the window title and the search button open.
+        WorkspaceController.Sheet.GoTo -> GoToAnything(app, onClose = { controller.sheet = null })
+        is WorkspaceController.Sheet.MoveToWindow -> view?.let { shown ->
+            WindowPicker(
+                shown, sheet.blockId, titles,
+                onPick = {
+                    controller.sheet = null
+                    controller.moveToWindow(sheet.blockId, it)
+                },
+                onClose = { controller.sheet = null },
+            )
+        }
+        is WorkspaceController.Sheet.RenamePane -> RenameDialog(
+            "Rename pane",
+            view?.windows?.firstNotNullOfOrNull { w -> w.blocks.firstOrNull { it.id == sheet.blockId } }?.label.orEmpty(),
+            onDismiss = { controller.sheet = null },
+        ) { label ->
+            controller.sheet = null
+            connection.renameBlock(sessionId, sheet.blockId, label, onMessage)
+        }
+        // The palette's own rename dialogs, whichever asked.
+        WorkspaceController.Sheet.RenameWindow ->
+            PaletteRenameDialog(controller, view, window, RenameWhat.Window, onDone = { controller.sheet = null }, onMessage = onMessage)
+        WorkspaceController.Sheet.RenameSession ->
+            PaletteRenameDialog(controller, view, window, RenameWhat.Session, onDone = { controller.sheet = null }, onMessage = onMessage)
+        WorkspaceController.Sheet.EndSession -> AlertDialog(
+            onDismissRequest = { controller.sheet = null },
+            title = { Text("End this session?") },
+            text = { Text("This closes every window in \"${view?.label.orEmpty()}\" and stops the programs running in them.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    controller.sheet = null
+                    connection.destroySession(sessionId, onMessage)
+                }) { Text("End session") }
+            },
+            dismissButton = { TextButton(onClick = { controller.sheet = null }) { Text("Cancel") } },
+        )
+    }
     if (palette) {
         CommandPalette(
             controller, window,
@@ -921,7 +1031,7 @@ private fun ActionsMenu(
                 enabled = focused != null && paneCount > 1,
                 onClick = {
                     open = false
-                    focused?.let { controller.zoomPane(it, !zoomed) }
+                    controller.toggleZoom(window)
                 },
             )
             DropdownMenuItem(
@@ -1006,6 +1116,14 @@ private fun ActionsMenu(
                 )
             }
             DropdownMenuItem(
+                text = { Text("Move to window…") },
+                enabled = focused != null,
+                onClick = {
+                    open = false
+                    focused?.let { controller.sheet = WorkspaceController.Sheet.MoveToWindow(it) }
+                },
+            )
+            DropdownMenuItem(
                 text = { Text("Detach pane") },
                 enabled = focused != null,
                 onClick = {
@@ -1032,6 +1150,14 @@ private fun ActionsMenu(
                 },
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            DropdownMenuItem(
+                text = { Text("Rename pane") },
+                enabled = focused != null,
+                onClick = {
+                    open = false
+                    focused?.let { controller.sheet = WorkspaceController.Sheet.RenamePane(it) }
+                },
+            )
             DropdownMenuItem(
                 text = { Text("Rename window") },
                 enabled = window != null,

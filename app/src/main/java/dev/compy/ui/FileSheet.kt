@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
@@ -206,6 +207,21 @@ private fun FileSheetView(files: PaneFiles, sheet: FileSheet) {
                 files.insertPath(sheet.blockId, sheet.path)
                 files.closeSheet()
                 files.browser = null
+            }
+            if (file != null) {
+                // In a new pane to the right of the one that named it, in the same folder, so a
+                // relative path still fits. The editor is the one set in Settings.
+                ActionRow(Icons.Rounded.Edit, "Open in editor") {
+                    haptics.confirm()
+                    val controller = files.controller
+                    val editor = controller.app.settings.value.editorCommand.ifBlank { "nvim" }
+                    val at = sheet.ref.line?.takeIf { it > 0 }?.let { " +$it" }.orEmpty()
+                    controller.connection.newSplitRunning(controller.sessionId, sheet.blockId, horizontal = true, text = "$editor$at ${dev.compy.rex.shellQuoted(sheet.path)}\r") {
+                        controller.showMessage(it)
+                    }
+                    files.closeSheet()
+                    files.browser = null
+                }
             }
         }
     }

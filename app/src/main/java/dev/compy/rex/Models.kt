@@ -304,6 +304,49 @@ fun shortFolder(pwd: String?): String? {
     return if (path == "/root") "~" else path
 }
 
+/**
+ * A reported directory as a whole path on its host: what a shell reports is a URL such as
+ * `file://host/Users/me/my%20work`, read here without the host and with `%20` and the like turned
+ * back into characters. Null when there is no usable path in it.
+ */
+fun folderPath(pwd: String?): String? {
+    if (pwd.isNullOrBlank()) return null
+    var path: String = pwd
+    if (path.startsWith("file://")) {
+        path = path.removePrefix("file://")
+        if ('/' !in path) return null
+        path = path.substring(path.indexOf('/'))
+        path = runCatching { java.net.URLDecoder.decode(path.replace("+", "%2B"), "UTF-8") }.getOrDefault(path)
+    }
+    return path.takeIf { it.startsWith("/") }
+}
+
+/** One entry of a folder on a host. */
+data class DirEntry(val name: String, val isFile: Boolean)
+
+/** A folder on a host: its whole path, and its folders ahead of its files, each in name order. */
+data class DirListing(val path: String, val entries: List<DirEntry>) {
+    /** The path of an entry, or of the folder above for `..` */
+    fun child(name: String): String = when {
+        name == ".." -> path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }
+        path.endsWith("/") -> path + name
+        else -> "$path/$name"
+    }
+}
+
+internal fun parseDirListing(e: JsonElement?): DirListing? {
+    val o = e.obj() ?: return null
+    val path = o["path"].str()?.takeIf { it.isNotEmpty() } ?: return null
+    val entries = o["entries"].arr().orEmpty().mapNotNull { entry ->
+        val item = entry.obj() ?: return@mapNotNull null
+        DirEntry(item["name"].str() ?: return@mapNotNull null, item["file"].bool() == true)
+    }
+    return DirListing(path, entries.sortedWith(compareBy<DirEntry> { it.isFile }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }))
+}
+
+/** A path as a shell takes it as one word, whatever is in it. */
+fun shellQuoted(path: String): String = "'" + path.replace("'", "'\\''") + "'"
+
 /** The last part of a reported directory, from a file:// URL or a plain path. */
 fun folderName(pwd: String?): String? {
     if (pwd.isNullOrBlank()) return null
@@ -328,9 +371,18 @@ data class RexAction(
     val needsArguments: Boolean,
 )
 
-data class RexBinding(val keys: List<String>, val action: String, val args: JsonElement?)
+/** Keys bound to an action. [mode] is the key mode it belongs to, or null for one that applies everywhere. */
+data class RexBinding(val keys: List<String>, val action: String, val args: JsonElement?, val mode: String? = null)
 
-data class RexKeymap(val actions: List<RexAction>, val bindings: List<RexBinding>)
+/**
+ * What a server says its keys do. [bindings] are the ones that apply everywhere, which the
+ * command palette lists beside its actions; [keys] is every binding, those inside modes too,
+ * for a keyboard to act on.
+ */
+data class RexKeymap(val actions: List<RexAction>, val bindings: List<RexBinding>, val keys: List<RexBinding> = bindings) {
+    /** Whether an action is one the server's Lua runs, and so the server's to carry out whatever its name. */
+    fun isLua(action: String): Boolean = actions.any { it.name == action && !it.isBlockAction }
+}
 
 internal fun parseKeymap(e: JsonElement?): RexKeymap {
     val o = e.obj()
@@ -350,15 +402,15 @@ internal fun parseKeymap(e: JsonElement?): RexKeymap {
             needsArguments = action["args"].obj()?.get("required").arr()?.isNotEmpty() == true,
         )
     }
-    val bindings = o?.get("bindings").arr().orEmpty().mapNotNull { b ->
+    val keys = o?.get("bindings").arr().orEmpty().mapNotNull { b ->
         val binding = b.obj() ?: return@mapNotNull null
-        // A binding in a mode only applies inside that mode, so it isn't a general command.
-        if (binding["mode"].str() != null) return@mapNotNull null
         RexBinding(
             keys = binding["keys"].arr().orEmpty().mapNotNull { it.str() },
             action = binding["action"].str() ?: return@mapNotNull null,
             args = binding["args"]?.takeIf { it !is JsonNull },
+            mode = binding["mode"].str(),
         )
     }
-    return RexKeymap(actions, bindings)
+    // A binding in a mode only applies inside that mode, so it isn't a general command.
+    return RexKeymap(actions, keys.filter { it.mode == null }, keys)
 }

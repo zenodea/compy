@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ViewSidebar
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -93,10 +96,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.text.font.FontFamily
 import dev.compy.AppState
 import dev.compy.BuildConfig
 import dev.compy.Selection
 import dev.compy.rex.BlockInfo
+import dev.compy.data.HostIcon
 import dev.compy.rex.ConnectionState
 import dev.compy.rex.HostEntry
 import dev.compy.rex.ProgramStatus
@@ -104,6 +109,7 @@ import dev.compy.rex.ServerConnection
 import dev.compy.rex.asWindow
 import dev.compy.rex.SessionSummary
 import dev.compy.rex.SessionView
+import dev.compy.rex.tabMoveTarget
 import dev.compy.rex.WindowView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -439,6 +445,7 @@ private fun ServerHeader(
 ) {
     val state by connection.state.collectAsStateWithLifecycle()
     val serverLabel by connection.label.collectAsStateWithLifecycle()
+    val serverIcon by connection.icon.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
@@ -448,13 +455,18 @@ private fun ServerHeader(
     val context = LocalContext.current
     val saved by app.servers.collectAsStateWithLifecycle()
     val scheme = MaterialTheme.colorScheme
+    // For a server reached over SSH: the key its host showed and was refused for, to look at and accept.
+    val tunnel = remember(connection, state) { app.sshTunnel(connection.config.id) }
+    val untrusted = tunnel?.untrusted?.collectAsStateWithLifecycle()?.value
+    var trusting by remember { mutableStateOf(false) }
+    var showingKey by remember { mutableStateOf(false) }
 
     Column(modifier) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.Laptop, null, Modifier.size(20.dp), tint = scheme.onSurface)
+            Icon(HostIcon.of(serverIcon).image, null, Modifier.size(20.dp), tint = scheme.onSurface)
             Column(Modifier.padding(start = 10.dp).weight(1f)) {
                 Text(serverLabel, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val forwards by connection.forwards.forwards.collectAsStateWithLifecycle()
@@ -465,6 +477,9 @@ private fun ServerHeader(
                 }
                 if (detail != null) {
                     Text(detail, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 2)
+                }
+                if (state is ConnectionState.Offline && untrusted != null) {
+                    TextButton(onClick = { trusting = true }) { Text("Check its key") }
                 }
                 if (state is ConnectionState.Offline && ".ts.net" in connection.config.url && !isVpnOn(context)) {
                     val launch = remember { context.packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE) }
@@ -481,10 +496,22 @@ private fun ServerHeader(
                         menu = false
                         creating = true
                     })
-                    DropdownMenuItem(text = { Text("Rename") }, onClick = {
+                    DropdownMenuItem(text = { Text("Name and icon") }, onClick = {
                         menu = false
                         renaming = true
                     })
+                    // The order here is the order everywhere: the agent board and Go to anything too.
+                    val place = saved.indexOfFirst { it.id == connection.config.id }
+                    if (saved.size > 1) {
+                        DropdownMenuItem(text = { Text("Move up") }, enabled = place > 0, onClick = {
+                            menu = false
+                            app.moveServer(connection.config.id, down = false)
+                        })
+                        DropdownMenuItem(text = { Text("Move down") }, enabled = place in 0 until saved.lastIndex, onClick = {
+                            menu = false
+                            app.moveServer(connection.config.id, down = true)
+                        })
+                    }
                     DropdownMenuItem(text = { Text("Add its other hosts") }, onClick = {
                         menu = false
                         scope.launch {
@@ -501,6 +528,12 @@ private fun ServerHeader(
                             }
                         }
                     })
+                    if (tunnel != null) {
+                        DropdownMenuItem(text = { Text("Compy's SSH key") }, onClick = {
+                            menu = false
+                            showingKey = true
+                        })
+                    }
                     DropdownMenuItem(text = { Text("Connect again") }, onClick = {
                         menu = false
                         connection.retryNow()
@@ -512,6 +545,44 @@ private fun ServerHeader(
                 }
             }
         }
+    }
+    if (trusting && untrusted != null && tunnel != null) {
+        AlertDialog(
+            onDismissRequest = { trusting = false },
+            title = { Text(if (untrusted.changed) "This host's key has changed" else "Trust this host?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (untrusted.changed) {
+                            "${tunnel.address.host} shows a different key from the one you trusted. That happens when the host was set up again. It also happens when something between you and the host is pretending to be it. Trust it only if you know why it changed."
+                        } else {
+                            "Compy hasn't connected to ${tunnel.address.host} before. Its ${untrusted.key.type} key has this fingerprint:"
+                        },
+                    )
+                    Text(untrusted.key.fingerprint, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+                    Text(
+                        "To be sure it is your host, compare it with what this prints there:\nssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    trusting = false
+                    app.trustSshHost(connection.config.id)
+                }) { Text("Trust") }
+            },
+            dismissButton = { TextButton(onClick = { trusting = false }) { Text("Cancel") } },
+        )
+    }
+    if (showingKey) {
+        AlertDialog(
+            onDismissRequest = { showingKey = false },
+            title = { Text("Compy's SSH key") },
+            text = { SshKeyCard(app) },
+            confirmButton = { TextButton(onClick = { showingKey = false }) { Text("Done") } },
+        )
     }
     importing?.let { hosts ->
         AlertDialog(
@@ -540,9 +611,9 @@ private fun ServerHeader(
         )
     }
     if (renaming) {
-        RenameDialog("Rename server", serverLabel, onDismiss = { renaming = false }) {
+        HostDialog(serverLabel, HostIcon.of(serverIcon), onDismiss = { renaming = false }) { name, icon ->
             renaming = false
-            app.renameServer(connection.config.id, it)
+            app.renameServer(connection.config.id, name, icon)
         }
     }
     if (creating) {
@@ -792,7 +863,10 @@ private fun SessionHeader(
     }
 }
 
-/** One window of a session. Held, it offers to rename or close the window, without opening it. */
+/**
+ * One window of a session. Held, it shows the panes in it, each a tap away, and offers to mute,
+ * move, rename or close the window, without opening it.
+ */
 @Composable
 private fun SessionWindowRow(
     connection: ServerConnection,
@@ -816,6 +890,8 @@ private fun SessionWindowRow(
     val scheme = MaterialTheme.colorScheme
     val title = window.displayTitle(titles)
     val selected = selection?.serverId == connection.config.id && selection.sessionId == session.id && view.activeWindow?.id == window.id
+    val settings by app.settings.collectAsStateWithLifecycle()
+    val muted = window.id in settings.mutedTabs
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -824,6 +900,7 @@ private fun SessionWindowRow(
                 title = title,
                 subtitle = windowSubtitle(window, statuses, folders),
                 selected = selected,
+                muted = muted,
                 tile = { WindowTile(window, statuses, programs, attention) },
                 onLongClick = { menu = true },
                 onClick = {
@@ -835,6 +912,30 @@ private fun SessionWindowRow(
             )
         }
         DropdownMenu(menu, onDismissRequest = { menu = false }, offset = DpOffset(56.dp, 0.dp)) {
+            WindowPanes(title, window, statuses, attention, titles, programs, folders) { block ->
+                menu = false
+                app.select(Selection(connection.config.id, session.id))
+                app.revealPane(connection, session.id, block)
+                app.recordRecent(connection.config.id, session.id, title)
+                onOpened()
+            }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            // Kept with the settings: no attention mark, alert, notification or bell from this window.
+            DropdownMenuItem(
+                text = { Text(if (muted) "Unmute alerts" else "Mute alerts") },
+                leadingIcon = { Icon(Icons.Rounded.NotificationsOff, null) },
+                onClick = {
+                    menu = false
+                    app.setTabMuted(connection, window, !muted)
+                },
+            )
+            listOf(false to "Move up", true to "Move down").forEach { (forward, name) ->
+                val move = view.tabMoveTarget(window.id, forward)
+                DropdownMenuItem(text = { Text(name) }, enabled = move != null, onClick = {
+                    menu = false
+                    move?.let { connection.moveWindow(session.id, window.id, it.beforeWindowId, onMessage) }
+                })
+            }
             DropdownMenuItem(
                 text = { Text("Rename") },
                 leadingIcon = { Icon(Icons.Rounded.Edit, null) },
@@ -863,6 +964,99 @@ private fun SessionWindowRow(
     }
 }
 
+/**
+ * What is in a window, to read before going there: its name, how many panes it has, and each
+ * pane with what runs in it, where it is or what it says, and its state in a word. A tap on a
+ * pane goes to that pane. This is the card Renux shows when the pointer rests on a window.
+ */
+@Composable
+private fun WindowPanes(
+    title: String,
+    window: WindowView,
+    statuses: Map<String, ProgramStatus>,
+    attention: Set<String>,
+    titles: Map<String, String>,
+    programs: Map<String, String>,
+    folders: Map<String, String>,
+    onPane: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val blocks = window.blocks
+    Column(Modifier.width(280.dp)) {
+        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                if (blocks.size == 1) "1 pane" else "${blocks.size} panes",
+                Modifier.padding(start = 8.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+        blocks.take(MAX_PANES_LISTED).forEach { block ->
+            val status = statuses[block.id]
+            val program = programs[block.id]
+            Row(
+                Modifier.fillMaxWidth().clickable { onPane(block.id) }.padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ProgramTile(ProgramNames.candidates(status?.app, program), size = 24.dp)
+                Column(Modifier.padding(start = 10.dp).weight(1f)) {
+                    Text(
+                        titles[block.id]?.ifEmpty { null } ?: program ?: block.label.ifEmpty { "Pane" },
+                        style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    (status?.message?.ifEmpty { null } ?: folders[block.id])?.let {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                paneState(status, block.id in attention)?.let { state ->
+                    Text(
+                        state.word,
+                        Modifier.padding(start = 8.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = when (state) {
+                            PaneState.Blocked -> BlockedColor
+                            PaneState.Failed -> scheme.error
+                            PaneState.Working, PaneState.Done -> scheme.primary
+                            PaneState.Unread -> scheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+        }
+        if (blocks.size > MAX_PANES_LISTED) {
+            Text(
+                "and ${blocks.size - MAX_PANES_LISTED} more",
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** The most panes a window's card lists, as in Renux. */
+private const val MAX_PANES_LISTED = 8
+
+/** A pane's state in a word, the same five Renux uses. */
+internal enum class PaneState(val word: String) {
+    Blocked("Blocked"),
+    Failed("Failed"),
+    Working("Working"),
+    Done("Done"),
+    Unread("Unread"),
+}
+
+/** The state to name beside a pane, or null for one that reports nothing and has nothing new. */
+internal fun paneState(status: ProgramStatus?, unseen: Boolean): PaneState? = when {
+    status?.isBlocked == true -> PaneState.Blocked
+    status?.isError == true -> PaneState.Failed
+    status?.isWorking == true -> PaneState.Working
+    status?.isDone == true -> PaneState.Done
+    unseen -> PaneState.Unread
+    else -> null
+}
+
 /** What's most useful under a window's name: what it needs, what it's doing, or where it is. */
 private fun windowSubtitle(window: WindowView, statuses: Map<String, ProgramStatus>, folders: Map<String, String>): String? {
     val blocks = window.blocks
@@ -877,6 +1071,7 @@ private fun WindowRow(
     subtitle: String?,
     selected: Boolean,
     modifier: Modifier = Modifier,
+    muted: Boolean = false,
     tile: @Composable () -> Unit,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
@@ -909,6 +1104,7 @@ private fun WindowRow(
                 Text(subtitle.orEmpty(), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        if (muted) Icon(Icons.Rounded.NotificationsOff, "Muted", Modifier.padding(start = 8.dp).size(16.dp), tint = scheme.onSurfaceVariant)
     }
 }
 

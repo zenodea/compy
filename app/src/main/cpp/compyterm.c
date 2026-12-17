@@ -622,6 +622,17 @@ static bool selection_points(Term* h, GhosttySelection* sel, GhosttyPointCoordin
          ghostty_terminal_point_from_grid_ref(h->term, &sel->end, GHOSTTY_POINT_TAG_SCREEN, b) == GHOSTTY_SUCCESS;
 }
 
+// Makes the selection a block of cells between its two ends, or the run of text between them.
+JNIEXPORT jboolean JNICALL Java_dev_compy_term_GhosttyTerminal_nativeSelectionRectangle(
+    JNIEnv* env, jclass cls, jlong handle, jboolean rectangle) {
+  Term* h = (Term*)(intptr_t)handle;
+  GhosttySelection sel;
+  memset(&sel, 0, sizeof(sel));
+  if (ghostty_terminal_get(h->term, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) != GHOSTTY_SUCCESS) return JNI_FALSE;
+  sel.rectangle = rectangle != JNI_FALSE;
+  return ghostty_terminal_set(h->term, GHOSTTY_TERMINAL_OPT_SELECTION, &sel) == GHOSTTY_SUCCESS;
+}
+
 // Makes the selection's first or last end the one that nativeExtendSelection moves.
 JNIEXPORT jboolean JNICALL Java_dev_compy_term_GhosttyTerminal_nativeGrabSelection(
     JNIEnv* env, jclass cls, jlong handle, jboolean first) {

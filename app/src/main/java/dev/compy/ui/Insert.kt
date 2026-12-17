@@ -110,7 +110,7 @@ class Inserter internal constructor(private val controller: WorkspaceController,
                 throw e
             } catch (e: Exception) {
                 copies.values.forEach { it.delete() }
-                controller.showMessage("Couldn't read that picture")
+                controller.showMessage("Couldn't read that")
                 return@launch
             }
             // Held until the copy is made, since letting go of it can end the right to read it.
@@ -120,21 +120,22 @@ class Inserter internal constructor(private val controller: WorkspaceController,
     }
 
     /**
-     * When the clipboard holds a picture rather than text, such as a screenshot copied from its
-     * preview, sends it to [target] like a picked photo and returns true.
+     * When the clipboard holds a picture or a file rather than text, such as a screenshot copied
+     * from its preview or a file copied in a file manager, sends it to [target] like a picked one
+     * and returns true.
      */
     fun pasteClipboardImage(target: InsertTarget): Boolean {
         val clip = runCatching { context.getSystemService(ClipboardManager::class.java).primaryClip }.getOrNull() ?: return false
-        val description = clip.description
-        val images = (0 until clip.itemCount).mapNotNull { i ->
+        val files = (0 until clip.itemCount).mapNotNull { i ->
             val item = clip.getItemAt(i)
             // An item with text in it is pasted as text, as it always was.
             item.uri?.takeIf { item.text.isNullOrEmpty() && item.htmlText.isNullOrEmpty() }
         }.filter { uri ->
-            description.hasMimeType("image/*") || runCatching { context.contentResolver.getType(uri) }.getOrNull()?.startsWith("image/") == true
+            // Only what is a file on the phone. A copied web address can arrive as a link too, and is text.
+            uri.scheme == "content" || uri.scheme == "file"
         }
-        if (images.isEmpty()) return false
-        receive(target, images, clip)
+        if (files.isEmpty()) return false
+        receive(target, files, clip)
         return true
     }
 

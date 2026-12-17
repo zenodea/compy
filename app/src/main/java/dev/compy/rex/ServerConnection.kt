@@ -2,6 +2,7 @@ package dev.compy.rex
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -41,8 +42,12 @@ sealed interface ConnectionState {
  */
 data class Alert(val serverId: String, val sessionId: String, val blockId: String, val text: String, val always: Boolean = false)
 
-/** A saved server's address. Its name is [ServerConnection.label], which can change. */
-data class ServerConfig(val id: String, val url: String)
+/**
+ * A saved server's address. Its name is [ServerConnection.label], which can change. [base] is
+ * where its HTTP requests go, which for a server behind an SSH tunnel is a stand-in address
+ * whose connections the tunnel carries.
+ */
+data class ServerConfig(val id: String, val url: String, val base: String = url)
 
 /**
  * Everything Compy knows about one Rex server, kept current from its event stream, plus the calls
@@ -55,14 +60,20 @@ class ServerConnection(
     private val scope: CoroutineScope,
     private val clientLabel: String,
     private val clientVersion: String,
+    icon: String? = null,
 ) {
     private val _label = MutableStateFlow(label)
     /** The name the person gave this server. */
     val label: StateFlow<String> = _label.asStateFlow()
 
-    /** Takes a new name without reconnecting, which would drop every terminal and its scrollback. */
-    fun rename(label: String) {
+    private val _icon = MutableStateFlow(icon)
+    /** The name of the picture the person gave this server, or null when they chose none. */
+    val icon: StateFlow<String?> = _icon.asStateFlow()
+
+    /** Takes a new name and icon without reconnecting, which would drop every terminal and its scrollback. */
+    fun rename(label: String, icon: String? = _icon.value) {
         _label.value = label
+        _icon.value = icon
     }
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Connecting)
@@ -128,6 +139,12 @@ class ServerConnection(
     /** Each block's current folder name. */
     private val _folders = MutableStateFlow<Map<String, String>>(emptyMap())
     val folders: StateFlow<Map<String, String>> = _folders.asStateFlow()
+    /** Each block's current folder as a whole path, which a new pane beside it starts in. */
+    private val workingFolders = ConcurrentHashMap<String, String>()
+
+    /** The folder a block is in, as a path on its host, or null when its shell hasn't said. */
+    fun workingFolder(blockId: String): String? = workingFolders[blockId]
+
     private val _folderPaths = MutableStateFlow<Map<String, String>>(emptyMap())
     /** Where each block is, as a path shortened under a home folder: `~/compy`. */
     val folderPaths: StateFlow<Map<String, String>> = _folderPaths.asStateFlow()
@@ -139,6 +156,19 @@ class ServerConnection(
     /** Sessions a Rex action asked this client to show. */
     private val _selections = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val selections: SharedFlow<String> = _selections.asSharedFlow()
+
+    /**
+     * Carries out what a Rex action asks of this app, for the session it names, and says whether
+     * it could. Set by the screen showing one of this server's sessions, and null with none shown.
+     */
+    @Volatile var performer: ((sessionId: String?, command: ClientCommand) -> Boolean)? = null
+
+    /**
+     * The question a Rex action is waiting on an answer to, or null. One at a time, as an action
+     * asks one at a time; a second that arrives while one is open is told Compy can't show it.
+     */
+    private val _prompt = MutableStateFlow<ClientPrompt?>(null)
+    val prompt: StateFlow<ClientPrompt?> = _prompt.asStateFlow()
 
     /** Blocks that just rang the terminal bell. */
     private val _bells = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -192,6 +222,7 @@ class ServerConnection(
         val c = control
         control = null
         attempt = null
+        _prompt.value = null
         releaseIdleTerminals()
         terminals.values.forEach { it.pause() }
         c?.abandon()
@@ -246,7 +277,7 @@ class ServerConnection(
         // The close callback needs the connection it belongs to, which doesn't exist yet.
         val self = arrayOfNulls<RexControl>(1)
         val c = RexControl(
-            http, config.url, clientLabel, clientVersion,
+            http, config.base, clientLabel, clientVersion,
             onEvent = ::handleEvent,
             onClosed = { reason, code -> self[0]?.let { handleClosed(it, reason, code) } },
         )
@@ -308,6 +339,8 @@ class ServerConnection(
         if (from !== attempt) return
         attempt = null
         control = null
+        // A question belongs to the connection it came over, and its answer could go nowhere now.
+        _prompt.value = null
         if (!wanted) return
         _state.value = ConnectionState.Offline(reason)
         val wait = minOf(30_000L, 1_000L shl minOf(retries, 5))
@@ -337,6 +370,8 @@ class ServerConnection(
         _views.update { it.filterKeys(keep::contains) }
         _detached.update { it.filterKeys(keep::contains) }
         for (session in sessions) refreshView(session.id)
+        // For a keyboard, which acts on the bindings without waiting for a palette to ask.
+        scope.launch { runCatching { keymap() } }
     }
 
     private var learnJob: Job? = null
@@ -468,6 +503,7 @@ class ServerConnection(
 
     private fun setFolder(blockId: String, pwd: String?) {
         val name = folderName(pwd) ?: return
+        folderPath(pwd)?.let { workingFolders[blockId] = it }
         _folders.update { it + (blockId to name) }
         shortFolder(pwd)?.let { path -> _folderPaths.update { it + (blockId to path) } }
     }
@@ -527,10 +563,24 @@ class ServerConnection(
                 val sessions = parseSessions(result?.get("sessions"))
                 if (sessions.isNotEmpty()) _sessions.value = sessions
             }
+            // The config was read again, or another client's bindings changed what a key does.
+            "keymap_changed" -> scope.launch { runCatching { keymap() } }
             "client_perform_requested" -> handlePerform(payload ?: return)
             // Compy never lists other servers with an action, so this shouldn't arrive, but the
             // action would wait for an answer if it did.
             "client_call_requested" -> reply(payload?.get("call_id").str() ?: return, "not_supported", "Compy can't call other servers")
+            "client_prompt_requested" -> {
+                val callId = payload?.get("call_id").str() ?: return
+                val asked = payload?.get("prompt").obj()?.let { ClientPrompts.parse(callId, it) }
+                // Held until someone answers here or on another device, so a phone in a pocket
+                // shows the question when it is next looked at.
+                if (asked == null || !_prompt.compareAndSet(null, asked)) reply(callId, "not_supported", "Compy can't show this prompt")
+            }
+            // Answered on another device, cancelled or timed out: whichever, it is over.
+            "client_prompt_ended" -> {
+                val callId = payload?.get("call_id").str() ?: return
+                _prompt.update { if (it?.callId == callId) null else it }
+            }
             "session_event" -> {
                 val sessionId = payload?.get("session_id").str() ?: return
                 val event = payload?.get("event").obj() ?: return
@@ -556,8 +606,31 @@ class ServerConnection(
                 }
                 reply(callId, null, null)
             }
-            else -> reply(callId, "not_supported", "Compy can't do that yet")
+            else -> {
+                val command = ClientActions.parse(payload["action"].str().orEmpty(), args)
+                    ?: return reply(callId, "not_supported", "Compy can't do that yet")
+                val sessionId = args?.get("session_id").str() ?: payload["session_id"].str()
+                // On the main thread, where the screen's own state is changed.
+                scope.launch(Dispatchers.Main) {
+                    val done = runCatching { performer?.invoke(sessionId, command) == true }.getOrDefault(false)
+                    if (done) reply(callId, null, null) else reply(callId, "not_supported", "Compy can't do that just now")
+                }
+            }
         }
+    }
+
+    /** Sends what the person did with a question back to the action that asked it, and closes it here. */
+    fun answerPrompt(asked: ClientPrompt, answer: PromptAnswer) {
+        // Only while it is still the open one. A question that already ended has nothing waiting
+        // for an answer, and its id may since have been given to another.
+        if (!_prompt.compareAndSet(asked, null)) return
+        control?.fire(
+            "client.reply",
+            buildJsonObject {
+                put("call_id", asked.callId)
+                put("result", answer.toJson())
+            },
+        )
     }
 
     private fun reply(callId: String, code: String?, message: String?) {
@@ -592,6 +665,7 @@ class ServerConnection(
                 _programs.update { it - id }
                 _folders.update { it - id }
                 _folderPaths.update { it - id }
+                workingFolders -= id
                 _progress.update { it - id }
                 statusRead -= id
                 owned.remove(id)
@@ -618,7 +692,7 @@ class ServerConnection(
             "process_changed" -> setProgram(block, fields?.get("foreground").obj())
             "bell" -> {
                 markAttention(block)
-                _bells.tryEmit(block)
+                if (!isMuted(block)) _bells.tryEmit(block)
             }
             "pwd_changed" -> setFolder(block, fields?.get("pwd").str())
             "progress_report" -> {
@@ -712,7 +786,7 @@ class ServerConnection(
         onClosed: (reason: String) -> Unit = {},
     ): SideControl {
         val side = RexControl(
-            http, config.url, clientLabel, clientVersion,
+            http, config.base, clientLabel, clientVersion,
             onEvent = onEvent,
             onClosed = { reason, _ -> onClosed(reason) },
             apiRevision = maxOf(revision, SIDE_API_REVISION),
@@ -729,7 +803,7 @@ class ServerConnection(
             side.close()
             throw RexError("not_supported", "${_label.value} runs a Rex too old for this. Update Rex there and restart its server.", 0)
         }
-        return SideControl(side, welcome.apiRevision, http, config.url)
+        return SideControl(side, welcome.apiRevision, http, config.base)
     }
 
     /** Ports on this server's machines forwarded to this phone. They outlive any screen. */
@@ -754,7 +828,7 @@ class ServerConnection(
     fun terminal(sessionId: String, blockId: String): TerminalSession =
         terminals.computeIfAbsent(blockId) {
             TerminalSession(
-                sessionId, blockId, http, config.url, scope,
+                sessionId, blockId, http, config.base, scope,
                 requestTicket = {
                     ensureAttached(sessionId)
                     val result = control?.call(
@@ -896,8 +970,16 @@ class ServerConnection(
 
     // Input. These go out in order without waiting, so typing stays in order.
 
-    fun sendKey(sessionId: String, blockId: String, key: RexKey) {
-        fire("client.key", ids(sessionId, blockId) { put("key", key.toJson()) })
+    /**
+     * Sends a key to a block. [prefix] is the keys pressed before it in a sequence the config
+     * binds to a Lua function, as the config spells them, which is how the server knows which
+     * function the key completes.
+     */
+    fun sendKey(sessionId: String, blockId: String, key: RexKey, prefix: List<String> = emptyList()) {
+        fire("client.key", ids(sessionId, blockId) {
+            put("key", key.toJson())
+            if (prefix.isNotEmpty()) put("prefix", buildJsonArray { prefix.forEach { add(JsonPrimitive(it)) } })
+        })
     }
 
     fun paste(sessionId: String, blockId: String, text: String) {
@@ -983,6 +1065,32 @@ class ServerConnection(
         put("block", buildJsonObject { put("flavor", "com.superlogical.terminal.shell") })
     }
 
+    /**
+     * A new shell that starts in the folder the pane [near] is in, as a new pane beside one is
+     * expected to, or in its home folder when that pane's folder can't be found out.
+     */
+    private suspend fun shellIn(sessionId: String, near: String?): JsonObject {
+        val block = near ?: return shellLayout
+        // A shell without Rex's integration doesn't say where it is, but the server can still
+        // tell, by listing the folder the pane is in.
+        val folder = workingFolders[block]
+            ?: runCatching { listDir(sessionId, block, ".", withFiles = false).path }.getOrNull()?.takeIf { it.startsWith("/") }
+            ?: return shellLayout
+        return buildJsonObject {
+            put("block", buildJsonObject {
+                put("flavor", "com.superlogical.terminal.shell")
+                put("options", buildJsonObject { put("cwd", folder) })
+            })
+        }
+    }
+
+    /** The pane with the keyboard in a window of a session, or in the session's shown window. */
+    private fun focusedIn(sessionId: String, windowId: String? = null): String? {
+        val view = _views.value[sessionId] ?: return null
+        val window = view.windows.firstOrNull { it.id == windowId } ?: view.activeWindow
+        return window?.focusedBlockId ?: window?.blocks?.firstOrNull()?.id
+    }
+
     suspend fun createSession(label: String?): String? {
         val c = control ?: throw RexError("disconnected", "Not connected to ${_label.value}", 0)
         val result = c.call(
@@ -1027,8 +1135,47 @@ class ServerConnection(
         ensureAttached(sessionId)
         c.call("session.new_window", buildJsonObject {
             put("session_id", sessionId)
-            put("layout", shellLayout)
+            put("layout", shellIn(sessionId, focusedIn(sessionId)))
         })
+    }
+
+    /** Moves a window just before another in the session's order, or to the end. */
+    fun moveWindow(sessionId: String, windowId: String, beforeWindowId: String?, onError: (String) -> Unit = {}) = act(onError) { c ->
+        c.call("session.move_window", buildJsonObject {
+            put("session_id", sessionId)
+            put("window_id", windowId)
+            if (beforeWindowId != null) put("before_window_id", beforeWindowId)
+        })
+    }
+
+    fun renameBlock(sessionId: String, blockId: String, label: String, onError: (String) -> Unit = {}) = act(onError) { c ->
+        c.call("session.set_block_label", ids(sessionId, blockId) { put("label", label) })
+    }
+
+    /** Has the server read its config file again. */
+    fun reloadConfig(onError: (String) -> Unit = {}) = act(onError) { c -> c.call("server.config_reload") }
+
+    /** Types text into a terminal as if from the keyboard. */
+    fun writeText(sessionId: String, blockId: String, text: String, onError: (String) -> Unit = {}) = act(onError) { c ->
+        ensureAttached(sessionId)
+        c.call("com.superlogical.terminal.write", ids(sessionId, blockId) { put("args", buildJsonObject { put("data", text) }) })
+    }
+
+    /** A folder on a terminal's machine, as its shell sees it: the whole path and what is in it. */
+    suspend fun listDir(sessionId: String, blockId: String, path: String, withFiles: Boolean): DirListing {
+        val c = control ?: throw RexError("disconnected", "Not connected to ${_label.value}", 0)
+        ensureAttached(sessionId)
+        val result = c.call(
+            "com.superlogical.terminal.list_dir",
+            ids(sessionId, blockId) {
+                put("args", buildJsonObject {
+                    put("path", path)
+                    put("files", withFiles)
+                    put("limit", 400)
+                })
+            },
+        ).obj()
+        return parseDirListing(result) ?: throw RexError("bad_reply", "The server didn't list that folder", 0)
     }
 
     fun closeWindow(sessionId: String, windowId: String, onError: (String) -> Unit = {}) = act(onError) { c ->
@@ -1089,7 +1236,7 @@ class ServerConnection(
             put("session_id", sessionId)
             put("window_id", windowId)
             put("bounds", boundsArray(bounds))
-            put("layout", shellLayout)
+            put("layout", shellIn(sessionId, focusedIn(sessionId, windowId)))
             put("focus", true)
         })
     }
@@ -1156,9 +1303,24 @@ class ServerConnection(
             put("anchor_id", anchorBlockId)
             put("direction", if (horizontal) "horizontal" else "vertical")
             put("side", if (before) "before" else "after")
-            put("layout", shellLayout)
+            put("layout", shellIn(sessionId, anchorBlockId))
             put("focus", true)
         })
+    }
+
+    /** Splits a pane and types a command into the new pane's shell, which starts in the same folder. */
+    fun newSplitRunning(sessionId: String, anchorBlockId: String, horizontal: Boolean, text: String, onError: (String) -> Unit = {}) = act(onError) { c ->
+        ensureAttached(sessionId)
+        val created = c.call("session.new_split", buildJsonObject {
+            put("session_id", sessionId)
+            put("anchor_id", anchorBlockId)
+            put("direction", if (horizontal) "horizontal" else "vertical")
+            put("side", "after")
+            put("layout", shellIn(sessionId, anchorBlockId))
+            put("focus", true)
+        }).obj()
+        val shell = created?.get("block_ids").arr()?.firstOrNull().str() ?: throw RexError("bad_reply", "The server didn't make the pane", 0)
+        c.call("com.superlogical.terminal.write", ids(sessionId, shell) { put("args", buildJsonObject { put("data", text) }) })
     }
 
     fun closeBlock(sessionId: String, blockId: String, onError: (String) -> Unit = {}) = act({
@@ -1201,7 +1363,26 @@ class ServerConnection(
         })
     }
 
-    suspend fun keymap(): RexKeymap = parseKeymap(control?.call("client.keymap"))
+    private val _keys = MutableStateFlow<RexKeymap?>(null)
+
+    /** What this server's keys do, as last read: its config's bindings over Compy's own. Null until read. */
+    val keys: StateFlow<RexKeymap?> = _keys.asStateFlow()
+
+    /**
+     * Reads what each key does. Compy's own shortcuts go along as the lowest layer, so the
+     * person's config can change or remove them like any other binding. A server too old to
+     * take a layer is asked again without one.
+     */
+    suspend fun keymap(): RexKeymap {
+        val c = control
+        val reply = try {
+            c?.call("client.keymap", COMPY_KEYS)
+        } catch (e: RexError) {
+            if (e.code == "disconnected") throw e
+            c?.call("client.keymap")
+        }
+        return parseKeymap(reply).also { _keys.value = it }
+    }
 
     fun runAction(
         sessionId: String,
@@ -1336,7 +1517,7 @@ class ServerConnection(
                 } catch (e: RexError) {
                     throw RexError(e.code, uploadRefusal(e), e.status)
                 }
-                val stream = UploadStream(http, config.url, ticket)
+                val stream = UploadStream(http, config.base, ticket)
                 streams += stream
                 stream.send(file) { n ->
                     sent += n
@@ -1352,6 +1533,43 @@ class ServerConnection(
             streams.forEach { it.cancel() }
             files.forEach { runCatching { it.discard() } }
         }
+    }
+
+    /**
+     * Reads a file from the machine a terminal runs on, to preview it. [path] may be relative to
+     * the terminal's folder. Throws [RexError] with a message meant for people.
+     */
+    suspend fun download(sessionId: String, blockId: String, path: String): Download {
+        if (control == null) throw RexError("disconnected", "Not connected to ${_label.value}", 0)
+        if (path.isEmpty() || path.length > 4096 || '\u0000' in path) throw RexError("bad_path", "That isn't a path Compy can read", 0)
+        // Through the same download the file sheet uses, held in memory up to what a preview reads.
+        val side = openSide(FileDownload.API_REVISION)
+        try {
+            val begun = try {
+                FileDownload.begin(side, sessionId, blockId, path)
+            } catch (e: DownloadError) {
+                throw RexError("download_failed", e.message ?: "Can't read this file", 0)
+            }
+            if (begun.file.size > MAX_PREVIEW_BYTES) throw RexError("too_large", "This file is too large to preview. The most is 16 MB.", 0)
+            val bytes = java.io.ByteArrayOutputStream()
+            try {
+                FileDownload.receive(side.http, side.baseUrl, begun.ticket, bytes, MAX_PREVIEW_BYTES)
+            } catch (e: DownloadError) {
+                throw RexError("download_failed", e.message ?: "The download stopped before the file had arrived", 0)
+            }
+            return Download(begun.file.path, bytes.toByteArray())
+        } finally {
+            side.close()
+        }
+    }
+
+    /**
+     * Brings a file or a whole folder from the machine a terminal runs on and writes it to [sink]
+     * as it arrives, whatever its size. Throws [RexError] with a message meant for people.
+     */
+    suspend fun fetch(sessionId: String, blockId: String, path: String, sink: FetchSink, onProgress: (FetchProgress) -> Unit): Fetched {
+        if (control == null) throw RexError("disconnected", "Not connected to ${_label.value}", 0)
+        return fetchPath(http, config.base, clientVersion, sessionId, blockId, path, sink, onProgress)
     }
 
     private fun uploadRefusal(e: RexError): String = when (e.code) {
@@ -1393,5 +1611,7 @@ class ServerConnection(
         private const val UPLOAD_API_REVISION = 11
         /** What a side connection asks for at least: the newest revision Compy has used methods of. */
         private const val SIDE_API_REVISION = 20
+        /** The most of a file read whole into memory for a preview. */
+        private const val MAX_PREVIEW_BYTES = 16L * 1024 * 1024
     }
 }
