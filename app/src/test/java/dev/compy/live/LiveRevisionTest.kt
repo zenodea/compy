@@ -68,22 +68,4 @@ class LiveRevisionTest {
         val names = (inspected["actions"] as JsonArray).map { (it as JsonObject).text("name") }
         assertEquals(DeclaredActions.all.map { it.name }, names)
     }
-
-    @Test
-    fun theMainConnectionLentOutDownloadsAndStaysOpen() {
-        val pane = LiveRex.pane()
-        withMain { main ->
-            val attached = mutableListOf<String>()
-            val lent = SideControl(main, RexControl.API_REVISION, LiveRex.http, LiveRex.require(), attachVia = { id ->
-                main.call("session.attach", buildJsonObject { put("session_id", id) })
-                attached += id
-            })
-            val ticket = FileDownload.begin(lent, pane.sessionId, pane.blockId, "/etc/hosts")
-            assertTrue(ticket.ticket.isNotEmpty())
-            assertEquals(listOf(pane.sessionId), attached)
-            lent.close()
-            // Still the app's connection after its loan ends.
-            main.call("session.list")
-        }
-    }
 }

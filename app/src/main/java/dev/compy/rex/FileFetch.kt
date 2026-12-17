@@ -17,9 +17,6 @@ import okio.ByteString.Companion.toByteString
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicLong
 
-/** A file read whole from a host for a preview: its whole path there, and what is in it. */
-class Download(val path: String, val bytes: ByteArray)
-
 /** Where a file fetched from a host is written as it arrives. */
 interface FetchFile {
     val out: OutputStream

@@ -776,16 +776,6 @@ class ServerConnection(
     }
 
     /**
-     * This connection, lent out for calls that need [revision] of the API, or null when it isn't
-     * connected or its server is older. Closing what it returns leaves the connection open.
-     */
-    fun onMain(revision: Int): SideControl? {
-        val c = control ?: return null
-        if (apiRevision < revision) return null
-        return SideControl(c, apiRevision, http, config.base, attachVia = ::ensureAttached)
-    }
-
-    /**
      * Opens a second connection that speaks at least [revision] of the API, for a method newer
      * than this one's revision or work that needs a connection of its own. Throws a [RexError]
      * meant for people when the server is older than that or can't be reached. The caller closes it.
@@ -1318,21 +1308,6 @@ class ServerConnection(
         })
     }
 
-    /** Splits a pane and types a command into the new pane's shell, which starts in the same folder. */
-    fun newSplitRunning(sessionId: String, anchorBlockId: String, horizontal: Boolean, text: String, onError: (String) -> Unit = {}) = act(onError) { c ->
-        ensureAttached(sessionId)
-        val created = c.call("session.new_split", buildJsonObject {
-            put("session_id", sessionId)
-            put("anchor_id", anchorBlockId)
-            put("direction", if (horizontal) "horizontal" else "vertical")
-            put("side", "after")
-            put("layout", shellIn(sessionId, anchorBlockId))
-            put("focus", true)
-        }).obj()
-        val shell = created?.get("block_ids").arr()?.firstOrNull().str() ?: throw RexError("bad_reply", "The server didn't make the pane", 0)
-        c.call("com.superlogical.terminal.write", ids(sessionId, shell) { put("args", buildJsonObject { put("data", text) }) })
-    }
-
     fun closeBlock(sessionId: String, blockId: String, onError: (String) -> Unit = {}) = act({
         closing.end(blockId)
         onError(it)
@@ -1547,34 +1522,6 @@ class ServerConnection(
     }
 
     /**
-     * Reads a file from the machine a terminal runs on, to preview it. [path] may be relative to
-     * the terminal's folder. Throws [RexError] with a message meant for people.
-     */
-    suspend fun download(sessionId: String, blockId: String, path: String): Download {
-        if (control == null) throw RexError("disconnected", "Not connected to ${_label.value}", 0)
-        if (path.isEmpty() || path.length > 4096 || '\u0000' in path) throw RexError("bad_path", "That isn't a path Compy can read", 0)
-        // Through the same download the file sheet uses, held in memory up to what a preview reads.
-        val side = onMain(FileDownload.API_REVISION) ?: openSide(FileDownload.API_REVISION)
-        try {
-            val begun = try {
-                FileDownload.begin(side, sessionId, blockId, path)
-            } catch (e: DownloadError) {
-                throw RexError("download_failed", e.message ?: "Can't read this file", 0)
-            }
-            if (begun.file.size > MAX_PREVIEW_BYTES) throw RexError("too_large", "This file is too large to preview. The most is 16 MB.", 0)
-            val bytes = java.io.ByteArrayOutputStream()
-            try {
-                FileDownload.receive(side.http, side.baseUrl, begun.ticket, bytes, MAX_PREVIEW_BYTES)
-            } catch (e: DownloadError) {
-                throw RexError("download_failed", e.message ?: "The download stopped before the file had arrived", 0)
-            }
-            return Download(begun.file.path, bytes.toByteArray())
-        } finally {
-            side.close()
-        }
-    }
-
-    /**
      * Brings a file or a whole folder from the machine a terminal runs on and writes it to [sink]
      * as it arrives, whatever its size. Throws [RexError] with a message meant for people.
      */
@@ -1623,6 +1570,5 @@ class ServerConnection(
         /** What a side connection asks for at least: the newest revision Compy has used methods of. */
         private const val SIDE_API_REVISION = 20
         /** The most of a file read whole into memory for a preview. */
-        private const val MAX_PREVIEW_BYTES = 16L * 1024 * 1024
     }
 }
