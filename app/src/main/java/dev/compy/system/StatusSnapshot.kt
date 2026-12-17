@@ -144,7 +144,8 @@ class StatusPublisher(private val context: Context, private val app: AppState) {
     @OptIn(FlowPreview::class)
     fun start() {
         app.scope.launch {
-            dirty.debounce(1_500).collect { publish() }
+            // The widget and the tile belong to the system, which may refuse an update.
+            dirty.debounce(1_500).collect { runCatching { publish() } }
         }
         app.scope.launch {
             // collectLatest ends the watchers of the previous set of servers. Without that, every

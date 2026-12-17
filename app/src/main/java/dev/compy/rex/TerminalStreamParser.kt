@@ -29,6 +29,9 @@ class TerminalStreamParser(
 
     private fun feedSnapshot(data: ByteArray, len: Int) {
         var bytes = snapshot ?: return
+        // A snapshot is kept whole until its end is found. One this large is no terminal's, and
+        // holding more would only run the app out of memory.
+        if (snapshotLen.toLong() + len > MAX_SNAPSHOT_BYTES) throw java.io.IOException("The terminal's snapshot is too large")
         if (snapshotLen + len > bytes.size) {
             bytes = bytes.copyOf(maxOf(bytes.size * 2, snapshotLen + len))
             snapshot = bytes
@@ -136,5 +139,7 @@ class TerminalStreamParser(
         const val ESC: Byte = 0x1b
         const val BACKSLASH: Byte = 0x5c
         const val MAX_MESSAGE = 1 shl 20
+        /** A snapshot holds the pictures on screen as plain pixels, so one can be large. */
+        const val MAX_SNAPSHOT_BYTES = 192L * 1024 * 1024
     }
 }

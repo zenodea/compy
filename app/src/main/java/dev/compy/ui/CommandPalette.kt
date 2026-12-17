@@ -113,7 +113,8 @@ private fun rexCommands(keymap: RexKeymap, controller: WorkspaceController, onMe
     val unbound = keymap.actions
         .filter { it.name !in boundNames && !it.needsArguments }
         .mapNotNull { command(it.name, null, null) }
-    return bound + unbound
+    // The list is keyed by id, and two rows with one id would stop the palette from opening.
+    return (bound + unbound).distinctBy { it.id }
 }
 
 /** Everything you can do here, searchable: Compy's own commands plus the host's Rex actions. */

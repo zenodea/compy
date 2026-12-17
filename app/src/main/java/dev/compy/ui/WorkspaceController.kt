@@ -172,7 +172,12 @@ class WorkspaceController(
     }
 
     fun copy(text: String) {
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Terminal", text))
+        // Android carries a copy in one message of about 1 MB, two bytes a character, and throws
+        // for more.
+        if (text.length > MAX_COPY_CHARS) return showMessage("That's too much to copy at once. Select less.")
+        runCatching {
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Terminal", text))
+        }.onFailure { showMessage("Couldn't copy that") }
     }
 
     /**
@@ -416,6 +421,7 @@ class WorkspaceController(
 
     companion object {
         private const val MAX_TYPED = 64
+        private const val MAX_COPY_CHARS = 400_000
         private const val MAX_PANE_SIZES = 100
         /** The most text of a conversation that is kept, about 12 MB before it is compressed. */
         private const val MAX_SAVED_CHAT = 12_000_000

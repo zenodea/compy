@@ -203,7 +203,12 @@ object DefaultKeyBar {
     )
 }
 
-private val Context.store: DataStore<Preferences> by preferencesDataStore("compy")
+// A settings file that can't be read is replaced by an empty one. Without this the app would
+// stop at every start until its data was cleared by hand.
+private val Context.store: DataStore<Preferences> by preferencesDataStore(
+    "compy",
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { androidx.datastore.preferences.core.emptyPreferences() },
+)
 
 /** Saves servers and settings as JSON in one small preferences file. */
 class SettingsStore(private val context: Context) {

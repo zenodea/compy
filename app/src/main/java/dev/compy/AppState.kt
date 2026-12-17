@@ -61,7 +61,12 @@ data class Selection(val serverId: String, val sessionId: String)
 /** App-wide state: saved servers, live connections and the current selection. */
 class AppState(private val context: Context) : DefaultLifecycleObserver {
     val store = SettingsStore(context)
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Work started here has no one above it to catch what it throws, and an uncaught exception
+    // ends the whole app. One failed save or widget update is logged and the app carries on.
+    val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, e -> android.util.Log.e("Compy", "Background work failed", e) },
+    )
 
     private val http = OkHttpClient.Builder()
         // Rex's server pings every 120 seconds. Pinging on the same schedule notices a dead server.

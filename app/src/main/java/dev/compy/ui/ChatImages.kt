@@ -123,6 +123,9 @@ private fun rememberImage(feed: TranscriptFeed, image: ChatImage, maxSide: Int, 
             throw e
         } catch (e: Exception) {
             Loaded.Failed
+        } catch (e: OutOfMemoryError) {
+            // A picture too large to hold is one that failed, not a reason for the app to stop.
+            Loaded.Failed
         }
     }
     return loaded

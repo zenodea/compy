@@ -263,7 +263,18 @@ class TerminalSession(
                 val data = bytes.toByteArray()
                 if (welcomed) {
                     received += data.size
-                    parser?.feed(data)
+                    try {
+                        parser?.feed(data)
+                    } catch (t: Throwable) {
+                        // A stream that can't be held, or that there is no memory for, ends this
+                        // pane's terminal and nothing else. Thrown on, it would end the app.
+                        android.util.Log.e("Compy", "Terminal stream failed", t)
+                        webSocket.cancel()
+                        socket = null
+                        parser = null
+                        token = null
+                        state = State.Closed
+                    }
                 } else {
                     handshakeReply(webSocket, data)
                 }
