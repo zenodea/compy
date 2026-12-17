@@ -135,6 +135,9 @@ class TerminalSession(
         retryJob?.cancel()
         socket?.cancel()
         socket = null
+        // The way is open again, so whatever fails next is new and is tried again soon, not after
+        // the long wait that the failures while offline had built up.
+        retries = 0
         if (token != null) openResume() else openNew()
     }
 
@@ -321,6 +324,11 @@ class TerminalSession(
                     if (reason == REJECT_UNAVAILABLE && !childExited && terminal == null) {
                         state = State.Closed
                         socket = null
+                    } else if (handshake[0] == RESUME && !stopped) {
+                        // Rex answered, it just no longer has the old stream, as after a while
+                        // offline. A new one is asked for at once: waiting here left a pane
+                        // showing old output for up to ten seconds after the others were back.
+                        openNew()
                     } else {
                         scheduleRetry(gen, fresh = true)
                     }

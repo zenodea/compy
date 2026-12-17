@@ -293,7 +293,6 @@ fun Workspace(
                 spawn.overTrash = false
                 spawn.dropped = false
                 spawn.pointer = at - origin
-                rootView.performHapticFeedback(HapticFeedbackConstants.GESTURE_START)
             }
 
             override fun move(at: Offset, armed: Boolean) {
@@ -460,9 +459,11 @@ fun Workspace(
                                 }
                             },
                     ) {
-                        if (window == null) {
+                        if (window == null && view == null) {
+                            PanePlaceholders(controller, Modifier.fillMaxSize())
+                        } else if (window == null) {
                             Text(
-                                if (view == null) "Loading…" else "This session has no windows",
+                                "This session has no windows",
                                 Modifier.align(Alignment.Center),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

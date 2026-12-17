@@ -372,7 +372,12 @@ private fun Conversation(
                 // The match a search is on has a line around it.
                 val found = entry.key == current
                 Box(
-                    if (found) {
+                    // A new message slides the others up and fades in, rather than popping in.
+                    Modifier.animateItem(
+                        fadeInSpec = Motion.enter(Motion.SHORT),
+                        placementSpec = Motion.spatialOffset(),
+                        fadeOutSpec = Motion.exit(),
+                    ) then if (found) {
                         Modifier.clip(RoundedCornerShape(12.dp)).background(scheme.primary.copy(alpha = 0.12f)).padding(4.dp)
                     } else {
                         Modifier

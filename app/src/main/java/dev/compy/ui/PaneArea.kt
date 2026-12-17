@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.DisposableEffect
 import dev.compy.AppState
 import dev.compy.rex.ServerConnection
+import dev.compy.rex.ConnectionState
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -17,6 +18,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -71,6 +73,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import dev.compy.rex.without
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -206,6 +210,9 @@ fun PaneArea(
     // Panes already here when the window opens shouldn't animate in.
     val known = remember(window.id) { mutableSetOf<String>() }
     val knownLayers = remember(window.id) { mutableSetOf<String>() }
+    // Closed here, a pane leaves at once and the others take its room before Rex answers.
+    val closing by controller.connection.closing.ids.collectAsState()
+    val exits = remember(window.id) { PaneExits() }
     Box(
         modifier.layout { measurable, constraints ->
             // What the workspace adds under its content for the keyboard, over what it leaves
@@ -227,11 +234,11 @@ fun PaneArea(
             layout(placeable.width, placeable.height) { placeable.place(0, 0) }
         },
     ) {
-        val zoomed = window.zoomedBlockId
+        val zoomed = window.zoomedBlockId?.takeUnless { it in closing }
         val panes = mutableListOf<Pair<String, FractionRect>>()
         val splits = mutableListOf<PlacedSplit>()
         val whole = FractionRect(0f, 0f, 1f, 1f)
-        tiled?.layout?.let { place(it, whole, overrides, panes, splits) }
+        tiled?.layout?.without(closing)?.let { place(it, whole, overrides, panes, splits) }
         if (zoomed != null && panes.none { it.first == zoomed }) panes += zoomed to whole
         val multiple = zoomed == null && panes.size > 1
         val dragging = overrides.isNotEmpty()
@@ -242,20 +249,32 @@ fun PaneArea(
         if (look.tight && multiple) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.outlineVariant))
         }
-        panes.forEach { (blockId, rect) ->
+        val shown = panes.map { (blockId, rect) -> blockId to if (zoomed == blockId) whole else rect }
+        val leaving = exits.update(shown, gone = { it in closing || window.blocks.none { b -> b.id == it } })
+        // Where a pane left, the terminal's own color shows until its neighbours have grown over it.
+        if (leaving.isNotEmpty()) {
+            val backdrop = Color(paneBackground(controller))
+            leaving.forEach { (blockId, rect) ->
+                key("backdrop", blockId) { LeavingBackdrop(rect, inset, backdrop) { exits.done(blockId) } }
+            }
+        }
+        // Under the others, so the panes taking its room grow over it.
+        (leaving + shown).forEach { (blockId, rect) ->
             key(blockId) {
                 val isNew = !firstLayout && blockId !in known
                 SideEffect { known += blockId }
+                val left = blockId in exits
                 val visible = zoomed == null || zoomed == blockId
                 val extent = remember { PaneExtent() }
                 AnimatedPane(
-                    target = if (zoomed == blockId) whole else rect,
+                    target = rect,
                     visible = visible,
                     onTop = zoomed == blockId,
                     snap = dragging,
                     animateIn = isNew,
                     inset = inset,
                     dimmed = blockId == lifted,
+                    leaving = left,
                     hidden = { room.hidden },
                     extent = extent,
                 ) {
@@ -265,10 +284,12 @@ fun PaneArea(
                         extent = extent,
                         focused = blockId == controller.focusedBlockId,
                         showFocusRing = multiple,
-                        interactive = !arranging && enabled && visible,
+                        // A pane on its way out keeps its size and takes no touches.
+                        interactive = !arranging && enabled && visible && !left,
                         onTapped = { onPaneTapped(blockId) },
                         // Room for the drag handle in the corner, which shows once there are two panes.
                         handleSpace = lift != null && multiple && !arranging,
+                        leaving = left,
                     )
                 }
             }
@@ -276,20 +297,26 @@ fun PaneArea(
         // Floating layers sit above the layout. The server lists them from back to front, and
         // zIndex keeps that order without moving the terminals around in the composition.
         val floating = window.floatingLayers
-        val front = floating.lastOrNull { !it.minimized }?.id
+        val front = floating.lastOrNull { !it.minimized && it.id !in closing }?.id
         val firstFloats = knownLayers.isEmpty()
-        floating.sortedBy { it.id }.forEach { layer ->
+        // A floating pane that went, from here or elsewhere, still plays its way out. One whose
+        // panes are still in the window was only put back into the layout, and just goes.
+        val leftLayers = exits.updateLayers(floating) { layer ->
+            layer.id in closing || layer.blocks.none { b -> window.blocks.any { it.id == b.id } }
+        }
+        (floating.mapIndexed { index, layer -> layer to index } + leftLayers).sortedBy { it.first.id }.forEach { (layer, index) ->
             key(layer.id) {
                 val isNew = !firstFloats && layer.id !in knownLayers
                 SideEffect { knownLayers += layer.id }
                 FloatingLayer(
                     controller = controller,
                     layer = layer,
-                    stackIndex = floating.indexOf(layer),
+                    stackIndex = index,
                     isFront = layer.id == front,
                     isNew = isNew,
                     // A zoomed pane fills the window, and arranging only moves the tiled panes.
-                    shown = !layer.minimized && zoomed == null && !arranging,
+                    shown = !layer.minimized && layer.id !in closing && layer.id !in exits && zoomed == null && !arranging,
+                    onHidden = { exits.done(layer.id) },
                     enabled = enabled && !arranging,
                     room = room,
                     onPaneTapped = onPaneTapped,
@@ -297,6 +324,10 @@ fun PaneArea(
                 )
             }
         }
+        val floatFocused = floating.any { layer ->
+            !layer.minimized && layer.id !in closing && layer.blocks.any { it.id == controller.focusedBlockId }
+        }
+        if (panes.isNotEmpty()) FloatingScrim(floatFocused && zoomed == null && !arranging)
         if (panes.isEmpty() && floating.isNotEmpty() && floating.all { it.minimized }) {
             Text(
                 "Every pane here is minimized. Tap one below to bring it back.",
@@ -304,6 +335,15 @@ fun PaneArea(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        if (enabled) RememberLastLayout(controller, tiled?.layout, window.zoomedBlockId != null)
+        // Rex has answered for what was closed here: from now on the window is as Rex says.
+        LaunchedEffect(window, closing) {
+            closing.forEach { id ->
+                if (!exits.wasShown(id)) return@forEach
+                val answered = window.blocks.none { it.id == id } && floating.none { it.id == id && !it.minimized }
+                if (answered) controller.connection.closing.end(id)
+            }
         }
         if (!arranging && zoomed == null) {
             splits.forEach { placed ->
@@ -350,7 +390,7 @@ fun PaneArea(
  * Places a pane as a fraction of its parent, with its edges on whole pixels. It reads its values
  * only while laying out, so moving panes never recompose their contents.
  */
-private fun Modifier.fractionalPane(
+internal fun Modifier.fractionalPane(
     rect: () -> FractionRect,
     inset: () -> Dp,
     /** How much taller the parent is with the keyboard away. */
@@ -397,6 +437,8 @@ private fun FloatingLayer(
     room: KeyboardRoom,
     onPaneTapped: (String) -> Unit,
     onMessage: (String) -> Unit,
+    /** Its way out has played, after it was minimized or closed. */
+    onHidden: () -> Unit = {},
 ) {
     val connection = controller.connection
     val layerExtent = remember(layer.id) { PaneExtent() }
@@ -405,6 +447,10 @@ private fun FloatingLayer(
     val titles by connection.titles.collectAsStateWithLifecycle()
     val visible = remember(layer.id) { MutableTransitionState(shown && !isNew) }
     visible.targetState = shown
+    val latestHidden = rememberUpdated(onHidden)
+    LaunchedEffect(visible) {
+        snapshotFlow { visible.isIdle && !visible.currentState }.collect { if (it) latestHidden.value() }
+    }
     val bounds = remember(layer.id) { Animatable(layer.bounds, BoundsConverter) }
     // What the finger set, read only while laying out so that dragging never recomposes the card.
     var local by remember(layer.id) { mutableStateOf<FractionRect?>(null) }
@@ -427,11 +473,13 @@ private fun FloatingLayer(
         }
     }
     val focused = layer.blocks.any { it.id == controller.focusedBlockId }
+    // Always outlined, so it reads as lifted even over a black terminal, where a shadow can't show.
     val ring by animateColorAsState(
-        if (focused) scheme.primary.copy(alpha = 0.75f) else scheme.outlineVariant,
-        motion(MOTION_SHORT),
+        if (focused) scheme.primary else scheme.outline,
+        Motion.effects(),
         label = "float-ring",
     )
+    val ringWidth by animateDpAsState(if (focused) 2.dp else 1.dp, Motion.effects(), label = "float-ring-width")
     Box(
         Modifier
             .zIndex(2f + stackIndex)
@@ -445,8 +493,8 @@ private fun FloatingLayer(
     ) {
         AnimatedVisibility(
             visible,
-            enter = fadeIn(motion(MOTION_SHORT)) + scaleIn(motion(), initialScale = 0.88f),
-            exit = fadeOut(motion(MOTION_SHORT)) + scaleOut(motion(), targetScale = 0.7f, transformOrigin = TransformOrigin(0.5f, 1f)),
+            enter = fadeIn(Motion.enter(Motion.SHORT)) + scaleIn(Motion.enter(), initialScale = 0.88f),
+            exit = fadeOut(Motion.exit()) + scaleOut(Motion.exit(Motion.BRISK), targetScale = 0.7f, transformOrigin = TransformOrigin(0.5f, 1f)),
         ) {
             // A drag gets no ending when its layer is minimized or zoomed under the finger. Left
             // as it was, the layer ignored where the server put it, and a resize went on holding
@@ -469,7 +517,7 @@ private fun FloatingLayer(
                     .shadow(10.dp, LocalPaneLook.current.shape)
                     .clip(LocalPaneLook.current.shape)
                     .background(scheme.surfaceContainerHigh)
-                    .border(1.dp, ring, LocalPaneLook.current.shape),
+                    .border(ringWidth, ring, LocalPaneLook.current.shape),
             ) {
                 Row(
                     Modifier
@@ -503,10 +551,10 @@ private fun FloatingLayer(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    RoundButton(Icons.Rounded.Remove, "Minimize", size = 30.dp, filled = false, tint = scheme.onSurfaceVariant) {
+                    BarButton(Icons.Rounded.Remove, "Minimize") {
                         connection.setLayerMinimized(sessionId, layer.id, true, onMessage)
                     }
-                    RoundButton(Icons.Rounded.Close, "Close floating pane", size = 30.dp, filled = false, tint = scheme.onSurfaceVariant) {
+                    BarButton(Icons.Rounded.Close, "Close floating pane") {
                         confirmClose = true
                     }
                 }
@@ -647,8 +695,9 @@ private fun PaneGrip(
     lift: PaneLift,
 ) {
     val latest = rememberUpdated(lift)
+    val haptics = LocalHaptics.current
     // Glides with its pane, using the same motion.
-    val spec: AnimationSpec<Float> = if (snap) snap() else motion()
+    val spec: AnimationSpec<Float> = if (snap) snap() else Motion.spatialFraction()
     val x = animateFloatAsState(target.x, spec, label = "grip-x")
     val y = animateFloatAsState(target.y, spec, label = "grip-y")
     // Kept outside of state, so a pane gliding around never recomposes its grip.
@@ -700,13 +749,18 @@ private fun PaneGrip(
                                 place = armed && !change.isConsumed
                                 break
                             }
-                            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) armed = true
+                            if (!armed && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                armed = true
+                                // Felt once the pane is really picked up, not when a finger only lands.
+                                haptics.lift()
+                            }
                             val now = coords[0]?.takeIf { it.isAttached } ?: break
                             latest.value.move(now.localToRoot(change.position), armed)
                             change.consume()
                         }
                     } finally {
                         active = false
+                        if (place) haptics.drop()
                         latest.value.release(place)
                     }
                 }
@@ -758,27 +812,31 @@ private fun AnimatedPane(
     animateIn: Boolean,
     inset: State<Dp>,
     dimmed: Boolean = false,
+    /** Closed: it fades and shrinks where it is while the panes beside it take its room. */
+    leaving: Boolean = false,
     hidden: () -> Int = { 0 },
     extent: PaneExtent? = null,
     content: @Composable () -> Unit,
 ) {
-    val spec: AnimationSpec<Float> = if (snap) snap() else motion()
+    // A spring, so a new layout from Rex arriving mid-glide turns the panes around without a jump.
+    val spec: AnimationSpec<Float> = if (snap) snap() else Motion.spatialFraction()
     val x = animateFloatAsState(target.x, spec, label = "pane-x")
     val y = animateFloatAsState(target.y, spec, label = "pane-y")
     val w = animateFloatAsState(target.w, spec, label = "pane-w")
     val h = animateFloatAsState(target.h, spec, label = "pane-h")
-    val fade = animateFloatAsState(if (visible) 1f else 0f, motion(MOTION_SHORT), label = "pane-fade")
+    val fade = animateFloatAsState(if (visible) 1f else 0f, Motion.effects(), label = "pane-fade")
     // A pane being carried elsewhere stays in place, faded, until it lands.
-    val dim = animateFloatAsState(if (dimmed) 0.4f else 1f, motion(MOTION_SHORT), label = "pane-dim")
+    val dim = animateFloatAsState(if (dimmed) 0.4f else 1f, Motion.effects(), label = "pane-dim")
+    val stay = animateFloatAsState(if (leaving) 0f else 1f, if (leaving) Motion.exit() else Motion.enter(), label = "pane-leave")
     val enter = remember { Animatable(if (animateIn) 0f else 1f) }
-    LaunchedEffect(Unit) { enter.animateTo(1f, motion()) }
+    LaunchedEffect(Unit) { enter.animateTo(1f, Motion.enter()) }
     Box(
         Modifier
             .zIndex(if (onTop) 1f else 0f)
             .fractionalPane({ FractionRect(x.value, y.value, w.value, h.value) }, { inset.value }, hidden, extent)
             .graphicsLayer {
-                alpha = fade.value * enter.value * dim.value
-                val scale = 0.94f + 0.06f * enter.value
+                alpha = fade.value * enter.value * dim.value * stay.value
+                val scale = (0.94f + 0.06f * enter.value) * (0.9f + 0.1f * stay.value)
                 scaleX = scale
                 scaleY = scale
             },
@@ -1067,6 +1125,7 @@ private fun BoxScope.ArrangeOverlay(
     onDrop: (String, String, DropZone) -> Unit,
 ) {
     val density = LocalDensity.current
+    val haptics = LocalHaptics.current
     var dragged by remember { mutableStateOf<String?>(null) }
     var pointer by remember { mutableStateOf(Offset.Zero) }
     val widthPx = with(density) { fullW.toPx() }
@@ -1085,6 +1144,7 @@ private fun BoxScope.ArrangeOverlay(
                     onDragStart = { start ->
                         pointer = start
                         dragged = paneAt(start)?.first
+                        if (dragged != null) haptics.lift()
                     },
                     onDragEnd = {
                         val d = dragged
@@ -1092,6 +1152,7 @@ private fun BoxScope.ArrangeOverlay(
                         if (d != null && t != null && t.first != d) {
                             val fx = (pointer.x / widthPx - t.second.x) / t.second.w
                             val fy = (pointer.y / heightPx - t.second.y) / t.second.h
+                            haptics.drop()
                             onDrop(d, t.first, zoneFor(fx, fy))
                         }
                         dragged = null
@@ -1151,6 +1212,8 @@ fun TerminalPane(
     handleSpace: Boolean = false,
     /** The pane's height with the keyboard away, which its terminal is sized by. */
     extent: PaneExtent? = null,
+    /** Closed and on its way out, so it says nothing about its connection. */
+    leaving: Boolean = false,
 ) {
     val app = controller.app
     val density = LocalDensity.current
@@ -1172,29 +1235,33 @@ fun TerminalPane(
     val chat = agent != null && app.chatShown(blockId, settings)
     val keyboard = LocalSoftwareKeyboardController.current
     val terminalLook = remember(settings) { settings.terminalLook() }
-    // A pane that is still connecting shows the color its terminal will have, not black.
-    val hostColors by controller.connection.hostTheme.collectAsStateWithLifecycle()
-    val systemDark by app.systemDark.collectAsStateWithLifecycle()
-    val emptyColor = (TerminalThemes.colors(settings, systemDark, scheme)?.background ?: hostColors?.background)
-        ?.takeIf { it != 0 } ?: scheme.surfaceContainerLow.toArgb()
+    // A pane that is still connecting shows the color its terminal will have.
+    val emptyColor = paneBackground(controller)
     val fontSize = settings.paneFontSizes[blockId] ?: settings.fontSizeSp
     var scrolledUp by remember(blockId) { mutableStateOf(false) }
-    val ringColor by animateColorAsState(
-        if (showFocusRing && focused) scheme.primary.copy(alpha = 0.75f) else Color.Transparent,
-        motion(MOTION_SHORT),
-        label = "focus-ring",
+    val haptics = LocalHaptics.current
+    val chatSwap = remember { Motion.fadeThrough() }
+    val terminalShown = animateFloatAsState(
+        if (chat) 0f else 1f,
+        if (chat) tween(90, easing = Motion.StandardAccelerate) else Motion.enter(210, 90),
+        label = "terminal-shown",
     )
+    // Read only while drawing, so focus moving between panes never composes them again.
+    val ring = animateFloatAsState(if (showFocusRing && focused) 1f else 0f, Motion.effects(), label = "focus-ring")
+    val ringColor = scheme.primary
 
     Box(
         Modifier
             .fillMaxSize()
             .clip(LocalPaneLook.current.shape)
-            .border(1.dp, ringColor, LocalPaneLook.current.shape),
+            .focusRing(look.shape, ringColor) { ring.value },
     ) {
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(LocalPaneLook.current.shape),
+                .clip(LocalPaneLook.current.shape)
+                // Only the pane fades: the terminal keeps its size and its text under the chat.
+                .graphicsLayer { alpha = terminalShown.value },
             factory = { ctx ->
                 TerminalView(ctx) { app.fonts.value }.also { view ->
                     view.fontSizeSp = fontSize
@@ -1224,13 +1291,20 @@ fun TerminalPane(
                 view.bind(null)
             },
         )
-        if (chat) ForwardingLinks(controller, blockId) {
-            AgentChat(
-                controller,
-                blockId,
-                onShowTerminal = { app.setChatShown(blockId, false) },
-                modifier = Modifier.fillMaxSize().padding(top = if (handleSpace) look.handleSpace else 0.dp),
-            )
+        // Chat and terminal swap with a fade-through: one goes, then the other comes, never both
+        // half seen at once.
+        AnimatedVisibility(chat, enter = chatSwap.targetContentEnter, exit = chatSwap.initialContentExit) {
+            ForwardingLinks(controller, blockId) {
+                AgentChat(
+                    controller,
+                    blockId,
+                    onShowTerminal = {
+                        haptics.toggle(false)
+                        app.setChatShown(blockId, false)
+                    },
+                    modifier = Modifier.fillMaxSize().padding(top = if (handleSpace) look.handleSpace else 0.dp),
+                )
+            }
         }
         if (agent != null && interactive) {
             ChatToggle(
@@ -1238,6 +1312,7 @@ fun TerminalPane(
                 onClick = {
                     // The terminal's keyboard would otherwise stay up over the chat.
                     if (!chat) keyboard?.hide()
+                    haptics.toggle(!chat)
                     app.setChatShown(blockId, !chat)
                     latestTap.value()
                 },
@@ -1269,23 +1344,24 @@ fun TerminalPane(
                 )
             }
         }
+        // With the whole connection down, the workspace says so once, and the panes say nothing.
+        // A pane whose own stream is on its way back shows a slim line at its top edge instead of
+        // a label over its text.
+        val connection by controller.connection.state.collectAsStateWithLifecycle()
+        val online = connection == ConnectionState.Connected
+        PaneWaitingLine(
+            online && !leaving && (state == TerminalSession.State.Connecting || state == TerminalSession.State.Reconnecting),
+            Modifier.align(Alignment.TopCenter).padding(horizontal = if (look.tight) 0.dp else CornerRadiusDp),
+        )
         AnimatedVisibility(
-            state != TerminalSession.State.Live,
+            online && !leaving && state == TerminalSession.State.Closed,
             Modifier.align(Alignment.TopEnd).padding(top = if (agent != null) 46.dp else 8.dp, end = 8.dp),
-            enter = fadeIn(motion(MOTION_SHORT)),
-            exit = fadeOut(motion(MOTION_SHORT)),
+            enter = fadeIn(Motion.enter(Motion.SHORT)),
+            exit = fadeOut(Motion.exit()),
         ) {
-            // While fading out the state is already Live, so keep showing the last message.
-            var message by remember { mutableStateOf("Connecting…") }
-            when (state) {
-                TerminalSession.State.Connecting -> message = "Connecting…"
-                TerminalSession.State.Reconnecting -> message = "Reconnecting…"
-                TerminalSession.State.Closed -> message = "Closed"
-                TerminalSession.State.Live -> Unit
-            }
             Surface(shape = CircleShape, color = scheme.secondaryContainer) {
                 Text(
-                    message,
+                    "Closed",
                     Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSecondaryContainer,

@@ -10,6 +10,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.ui.CompyRoot
 import dev.compy.ui.CompyTheme
 import dev.compy.ui.HideFromScreenshots
+import dev.compy.ui.MatchLaunchScreen
 
 class MainActivity : FragmentActivity() {
     private val state get() = (application as CompyApp).state
@@ -26,6 +27,7 @@ class MainActivity : FragmentActivity() {
             val hostColors by state.appColors.collectAsStateWithLifecycle()
             HideFromScreenshots(window, settings.blockScreenshots)
             CompyTheme(settings, hostColors) {
+                MatchLaunchScreen(this)
                 CompyRoot(state, this)
             }
         }

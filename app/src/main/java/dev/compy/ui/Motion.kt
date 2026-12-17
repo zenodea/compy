@@ -58,6 +58,9 @@ object Motion {
 
     fun spatialOffset(): FiniteAnimationSpec<IntOffset> = spring(0.9f, 700f, IntOffset.VisibilityThreshold)
 
+    /** [spatial] for places given as fractions of a window, which must settle to well under a pixel. */
+    fun spatialFraction(): FiniteAnimationSpec<Float> = spring(0.9f, 700f, visibilityThreshold = 0.0002f)
+
     /** For see-through and color, which should never bounce. */
     fun <T> effects(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 1600f)
 

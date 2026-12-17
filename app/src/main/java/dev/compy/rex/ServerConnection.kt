@@ -110,6 +110,8 @@ class ServerConnection(
 
     /** Closes a person makes, which can be taken back for about a minute. */
     val undo = UndoClose(this, scope)
+    /** Panes asked to close or minimize from here, which leave the screen before Rex answers. */
+    val closing = ClosingPanes(scope)
 
     /** Blocks that keep running outside every window, by session. */
     private val _detached = MutableStateFlow<Map<String, List<BlockInfo>>>(emptyMap())
@@ -1094,7 +1096,11 @@ class ServerConnection(
         c.call("session.float_block", ids(sessionId, blockId) { put("bounds", boundsArray(bounds)) })
     }
 
-    fun setLayerMinimized(sessionId: String, layerId: String, minimized: Boolean, onError: (String) -> Unit = {}) = act(onError) { c ->
+    fun setLayerMinimized(sessionId: String, layerId: String, minimized: Boolean, onError: (String) -> Unit = {}) = act({
+        closing.end(layerId)
+        onError(it)
+    }) { c ->
+        if (minimized) closing.start(layerId) else closing.end(layerId)
         c.call("session.set_layer_state", layerIds(sessionId, layerId) {
             put("state", if (minimized) "minimized" else "normal")
             if (!minimized) put("focus", true)
@@ -1112,7 +1118,11 @@ class ServerConnection(
         c.call("session.resize_layer", layerIds(sessionId, layerId) { put("bounds", boundsArray(bounds)) })
     }
 
-    fun closeLayer(sessionId: String, layerId: String, onError: (String) -> Unit = {}) = act(onError) { c ->
+    fun closeLayer(sessionId: String, layerId: String, onError: (String) -> Unit = {}) = act({
+        closing.end(layerId)
+        onError(it)
+    }) { c ->
+        closing.start(layerId)
         c.call("session.close_layer", layerIds(sessionId, layerId))
     }
 
@@ -1148,7 +1158,11 @@ class ServerConnection(
         })
     }
 
-    fun closeBlock(sessionId: String, blockId: String, onError: (String) -> Unit = {}) = act(onError) { c ->
+    fun closeBlock(sessionId: String, blockId: String, onError: (String) -> Unit = {}) = act({
+        closing.end(blockId)
+        onError(it)
+    }) { c ->
+        closing.start(blockId)
         if (undo.closeBlock(sessionId, blockId)) return@act
         c.call("block.close", ids(sessionId, blockId))
     }

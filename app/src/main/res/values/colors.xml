@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Close to the app's page in light and dark, which also comes from the phone's own colors. -->
+    <color name="launch_light">@android:color/system_neutral1_10</color>
+    <color name="launch_dark">#FF0E0E11</color>
+    <color name="launch_background">@color/launch_light</color>
+</resources>
