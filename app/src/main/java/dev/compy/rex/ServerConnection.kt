@@ -776,9 +776,19 @@ class ServerConnection(
     }
 
     /**
-     * Opens a second connection that speaks at least [revision] of the API, for the methods this
-     * one is too old to call. Throws a [RexError] meant for people when the server is older than
-     * that or can't be reached. The caller closes it.
+     * This connection, lent out for calls that need [revision] of the API, or null when it isn't
+     * connected or its server is older. Closing what it returns leaves the connection open.
+     */
+    fun onMain(revision: Int): SideControl? {
+        val c = control ?: return null
+        if (apiRevision < revision) return null
+        return SideControl(c, apiRevision, http, config.base, attachVia = ::ensureAttached)
+    }
+
+    /**
+     * Opens a second connection that speaks at least [revision] of the API, for a method newer
+     * than this one's revision or work that needs a connection of its own. Throws a [RexError]
+     * meant for people when the server is older than that or can't be reached. The caller closes it.
      */
     suspend fun openSide(
         revision: Int,
@@ -1370,13 +1380,14 @@ class ServerConnection(
 
     /**
      * Reads what each key does. Compy's own shortcuts go along as the lowest layer, so the
-     * person's config can change or remove them like any other binding. A server too old to
+     * person's config can change or remove them like any other binding. The actions Compy
+     * carries out go along too, which Rex keeps to show and to ask for. A server too old to
      * take a layer is asked again without one.
      */
     suspend fun keymap(): RexKeymap {
         val c = control
         val reply = try {
-            c?.call("client.keymap", COMPY_KEYS)
+            c?.call("client.keymap", JsonObject(COMPY_KEYS + ("actions" to DeclaredActions.toJson())))
         } catch (e: RexError) {
             if (e.code == "disconnected") throw e
             c?.call("client.keymap")
@@ -1543,7 +1554,7 @@ class ServerConnection(
         if (control == null) throw RexError("disconnected", "Not connected to ${_label.value}", 0)
         if (path.isEmpty() || path.length > 4096 || '\u0000' in path) throw RexError("bad_path", "That isn't a path Compy can read", 0)
         // Through the same download the file sheet uses, held in memory up to what a preview reads.
-        val side = openSide(FileDownload.API_REVISION)
+        val side = onMain(FileDownload.API_REVISION) ?: openSide(FileDownload.API_REVISION)
         try {
             val begun = try {
                 FileDownload.begin(side, sessionId, blockId, path)

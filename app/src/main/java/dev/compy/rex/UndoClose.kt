@@ -26,8 +26,9 @@ import kotlinx.serialization.json.putJsonArray
  *
  * Rex keeps what a person closed running, out of sight, for about a minute, and brings it back
  * with `client.undo_close`. Only the client that closed it can, and only while that client stays
- * connected. Compy's main connection speaks a revision too old to ask, so a person's closes go
- * through a second, newer connection instead, which stays open until nothing is left to undo.
+ * connected. Asking takes revision 20, newer than the 17 Compy's main connection speaks, so a
+ * person's closes go through a second, newer connection instead, which stays open until nothing
+ * is left to undo.
  * Against an older Rex, closes go the old way and can't be undone.
  */
 class UndoClose internal constructor(

@@ -64,6 +64,9 @@ Differences from Renux in how these work:
 - Copy mode's cursor can also be placed with a tap, and the view scrolled with a finger.
 - A rectangle selection and `client.key` with a prefix follow Renux's messages but were not
   watched working on a server.
+- Compy tells Rex which actions it carries out, with its `client.keymap` request, so
+  `rex -C <phone> actions` lists them and `rex -C <phone> do client.tab.next` works from the
+  computer. Renux tells Rex none, so Rex lists nothing for it.
 
 ## 2. Closed on 2026-11-17
 

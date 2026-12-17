@@ -9,15 +9,17 @@ import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 
 /**
- * A second control connection to a server, speaking a newer API revision than the main one.
+ * A control connection for work that needs a revision of the API, or a connection, of its own.
  *
- * The main connection stays at the revision its events were written for, since a newer revision
- * sends them in another shape. Methods that later revisions added are called here instead:
- * downloads need 13, a terminal's listening ports 15, and undoing a close 20. Rex refuses them on
- * an older connection with `revision_too_low`.
+ * The main connection speaks revision 17, which already has downloads (13) and a terminal's
+ * listening ports (15); [ServerConnection.onMain] lends it out as one of these for such calls.
+ * [ServerConnection.openSide] opens a second connection: for undoing a close (20), which must also
+ * come from the connection that closed it, and for what lives only as long as its connection, such
+ * as a tunnel or an upload held for a message. Rex refuses a method newer than a connection's
+ * revision with `revision_too_low`.
  *
- * Open one with [ServerConnection.openSide]. Whoever opens it closes it. Blocks it creates, such
- * as a tunnel, are owned by it and lose their owner when it closes.
+ * Whoever opens a second connection closes it, and blocks it creates, such as a tunnel, lose their
+ * owner when it does. Closing the main connection lent this way does nothing.
  */
 class SideControl internal constructor(
     private val control: RexControl,
@@ -26,12 +28,15 @@ class SideControl internal constructor(
     /** For the data streams of what this connection starts, such as a download. */
     val http: OkHttpClient,
     val baseUrl: String,
+    /** Set when this is the main connection lent out: it attaches as the main one does, and stays open. */
+    private val attachVia: (suspend (String) -> Unit)? = null,
 ) {
     private val attached = HashSet<String>()
     private val attachLock = Mutex()
 
     /** A session's blocks answer only to a connection attached to it. Attaching twice is harmless. */
     suspend fun attach(sessionId: String) {
+        attachVia?.let { return it(sessionId) }
         attachLock.withLock {
             if (sessionId in attached) return
             control.call("session.attach", buildJsonObject { put("session_id", sessionId) })
@@ -62,5 +67,7 @@ class SideControl internal constructor(
         ).obj()
     }
 
-    fun close() = control.close()
+    fun close() {
+        if (attachVia == null) control.close()
+    }
 }
