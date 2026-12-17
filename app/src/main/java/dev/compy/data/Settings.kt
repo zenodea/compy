@@ -103,6 +103,8 @@ data class Settings(
     val keepKeyboardOpen: Boolean = false,
     /** Windows whose panes raise no attention marks, alerts or notifications here, by window. */
     val mutedTabs: Set<String> = emptySet(),
+    /** Small vibrations on keys, switches, drags and the like. */
+    val haptics: Boolean = true,
 )
 
 /** The most entries kept of anything remembered per pane, session or server. */

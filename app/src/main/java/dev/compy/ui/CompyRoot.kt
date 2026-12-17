@@ -52,6 +52,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -142,50 +143,53 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
             LaunchedEffect(c) { c.undo.closed.collect { closed -> scope.launch { offerUndo(app, c, closed, snackbars, showMessage) } } }
         }
     }
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        AnimatedContent(
-            current,
-            transitionSpec = {
-                // Going deeper slides in from the right, and going back reverses it.
-                val forward = targetState.ordinal > initialState.ordinal
-                val direction = if (forward) 1 else -1
-                (slideInHorizontally(motion()) { direction * it / 4 } + fadeIn(motion(MOTION_SHORT))) togetherWith
-                    (slideOutHorizontally(motion()) { -direction * it / 8 } + fadeOut(motion(MOTION_SHORT)))
-            },
-            label = "screen",
-        ) { shown ->
-            when (shown) {
-                Screen.AddServer -> AddServerScreen(
-                    app,
-                    canGoBack = servers.isNotEmpty(),
-                    onDone = { screen = Screen.Main },
-                )
-                Screen.Settings -> SettingsScreen(app, onBack = { screen = Screen.Main })
-                Screen.Saved -> SavedPanes(app, onBack = { screen = Screen.Main })
-                Screen.Board -> AgentBoard(
-                    app,
-                    onBack = { screen = Screen.Main },
-                    onOpened = {
-                        showList = false
-                        screen = Screen.Main
-                    },
-                )
-                Screen.Main -> MainLayout(
-                    app,
-                    showList = showList,
-                    onShowList = { showList = it },
-                    sidebarOpen = sidebarOpen,
-                    onSidebarOpen = { sidebarOpen = it },
-                    onOpenSettings = { screen = Screen.Settings },
-                    onOpenBoard = { screen = Screen.Board },
-                    onOpenSaved = { screen = Screen.Saved },
-                    onAddServer = { screen = Screen.AddServer },
-                    onMessage = showMessage,
-                )
+    // One source of haptics for every screen, so one setting turns them all off.
+    CompositionLocalProvider(LocalHaptics provides rememberHaptics(settings.haptics)) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            AnimatedContent(
+                current,
+                transitionSpec = {
+                    // Going deeper slides in from the right, and going back reverses it.
+                    val forward = targetState.ordinal > initialState.ordinal
+                    val direction = if (forward) 1 else -1
+                    (slideInHorizontally(motion()) { direction * it / 4 } + fadeIn(motion(MOTION_SHORT))) togetherWith
+                        (slideOutHorizontally(motion()) { -direction * it / 8 } + fadeOut(motion(MOTION_SHORT)))
+                },
+                label = "screen",
+            ) { shown ->
+                when (shown) {
+                    Screen.AddServer -> AddServerScreen(
+                        app,
+                        canGoBack = servers.isNotEmpty(),
+                        onDone = { screen = Screen.Main },
+                    )
+                    Screen.Settings -> SettingsScreen(app, onBack = { screen = Screen.Main })
+                    Screen.Saved -> SavedPanes(app, onBack = { screen = Screen.Main })
+                    Screen.Board -> AgentBoard(
+                        app,
+                        onBack = { screen = Screen.Main },
+                        onOpened = {
+                            showList = false
+                            screen = Screen.Main
+                        },
+                    )
+                    Screen.Main -> MainLayout(
+                        app,
+                        showList = showList,
+                        onShowList = { showList = it },
+                        sidebarOpen = sidebarOpen,
+                        onSidebarOpen = { sidebarOpen = it },
+                        onOpenSettings = { screen = Screen.Settings },
+                        onOpenBoard = { screen = Screen.Board },
+                        onOpenSaved = { screen = Screen.Saved },
+                        onAddServer = { screen = Screen.AddServer },
+                        onMessage = showMessage,
+                    )
+                }
             }
+            SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { Snackbar(it) }
+            SnackbarHost(alertHost, Modifier.align(Alignment.TopCenter).statusBarsPadding()) { Snackbar(it) }
         }
-        SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { Snackbar(it) }
-        SnackbarHost(alertHost, Modifier.align(Alignment.TopCenter).statusBarsPadding()) { Snackbar(it) }
     }
 }
 

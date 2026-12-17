@@ -413,6 +413,9 @@ private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> 
                         update { it.copy(pasteWarning = on) }
                     }
                     Row2("Key bar", "Reorder keys, add your own and arrange pages", onClick = onEditKeyBar)
+                    SwitchRow("Vibrate on touch", "A light tap for keys, switches and drags", settings.haptics) { on ->
+                        update { it.copy(haptics = on) }
+                    }
                     SwitchRow("Open keyboard manually", "Leave the keyboard closed when you tap a terminal; open it from the keyboard button", settings.openKeyboardManually) { on ->
                         update { it.copy(openKeyboardManually = on) }
                     }
