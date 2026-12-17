@@ -106,6 +106,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 
 /** Agents whose conversations Compy can read, by icon name (see [ProgramNames]). */
 internal val CHAT_AGENTS = dev.compy.rex.CHAT_AGENT_NAMES
@@ -550,56 +557,89 @@ private fun Expandable(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun Composer(controller: WorkspaceController, blockId: String, feed: TranscriptFeed) {
     val scope = rememberCoroutineScope()
-    var text by rememberSaveable(blockId) { mutableStateOf("") }
+    val text = rememberSaveable(blockId, saver = TextFieldState.Saver) { TextFieldState() }
     var sending by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().padding(8.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        TextField(
-            value = text,
-            onValueChange = { text = it },
-            modifier = Modifier.weight(1f),
-            placeholder = { Text("Message the agent") },
-            maxLines = 6,
-            shape = RoundedCornerShape(20.dp),
-            colors = TextFieldDefaults.colors(
-                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                focusedContainerColor = scheme.surfaceContainerHigh,
-                unfocusedContainerColor = scheme.surfaceContainerHigh,
-            ),
-        )
-        FilledIconButton(
-            onClick = {
-                val message = text.trim()
-                if (message.isEmpty() || sending) return@FilledIconButton
-                sending = true
-                scope.launch {
-                    try {
-                        controller.connection.sendReply(controller.sessionId, blockId, message)
-                        // Leave anything typed while this was on its way.
-                        if (text.trim() == message) text = ""
-                        feed.nudge()
-                    } catch (e: TimeoutCancellationException) {
-                        controller.showMessage("The server took too long to answer")
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        controller.showMessage(e.message ?: "Couldn't send that")
-                    } finally {
-                        sending = false
-                    }
-                }
-            },
-            enabled = text.isNotBlank() && !sending,
+    val inserter = controller.insert
+    // Photos and files wait here, already on their way, until the message goes. They stay when
+    // the chat closes, since the person may still be writing.
+    val tray = remember(inserter, blockId) { inserter?.tray(blockId) }
+    val attached = tray?.items?.isNotEmpty() == true
+    val target = InsertTarget(blockId, toMessage = true)
+    Column(Modifier.fillMaxWidth()) {
+        tray?.let { AttachmentRow(it, inserter, Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp)) }
+        Row(
+            Modifier.fillMaxWidth().padding(8.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(Icons.AutoMirrored.Rounded.Send, "Send")
+            AttachButton(inserter, target, Modifier.padding(bottom = 8.dp), enabled = !sending)
+            TextField(
+                state = text,
+                modifier = Modifier
+                    .weight(1f)
+                    // A picture pasted, or sent by the keyboard, is added like a picked photo.
+                    .contentReceiver { content ->
+                        if (inserter == null || !content.hasMediaType(MediaType.Image)) {
+                            content
+                        } else {
+                            val uris = mutableListOf<android.net.Uri>()
+                            val rest = content.consume { item -> item.uri?.let { uris += it } != null }
+                            inserter.receive(target, uris, content)
+                            rest
+                        }
+                    },
+                placeholder = { Text(if (attached) "Add a message" else "Message the agent") },
+                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
+                shape = RoundedCornerShape(20.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                    unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                    focusedContainerColor = scheme.surfaceContainerHigh,
+                    unfocusedContainerColor = scheme.surfaceContainerHigh,
+                ),
+            )
+            FilledIconButton(
+                onClick = {
+                    val message = text.text.toString().trim()
+                    if ((message.isEmpty() && !attached) || sending) return@FilledIconButton
+                    sending = true
+                    // On the app's scope when files go too, so leaving the chat doesn't stop them halfway.
+                    (if (attached) controller.app.scope else scope).launch(kotlinx.coroutines.Dispatchers.Main) {
+                        try {
+                            if (tray != null && attached) {
+                                // Rex types each file's path once it has arrived, and the words follow.
+                                tray.deliver()
+                                delay(PATHS_SETTLE_MS)
+                            }
+                            if (message.isNotEmpty()) {
+                                controller.connection.sendReply(controller.sessionId, blockId, message)
+                            } else {
+                                controller.sendKey(RexKey.ENTER, blockId)
+                            }
+                            // Leave anything typed while this was on its way.
+                            if (text.text.toString().trim() == message) text.clearText()
+                            feed.nudge()
+                        } catch (e: TimeoutCancellationException) {
+                            controller.showMessage("The server took too long to answer")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            controller.showMessage(e.message ?: "Couldn't send that")
+                        } finally {
+                            sending = false
+                        }
+                    }
+                },
+                enabled = (text.text.isNotBlank() || attached) && !sending,
+                modifier = Modifier.padding(bottom = 8.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Send, "Send")
+            }
         }
     }
 }

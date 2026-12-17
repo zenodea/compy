@@ -3,7 +3,9 @@ package dev.compy.rex
 import android.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -72,19 +74,30 @@ internal class UploadStream(http: OkHttpClient, baseUrl: String, ticket: String)
         ended.complete(code to reason)
     }
 
-    /** Sends the file's bytes, then an empty message, which tells the server the file is complete. */
-    suspend fun send(file: UploadFile, onSent: (Long) -> Unit) {
+    /**
+     * Sends the file's bytes, then an empty message, which tells the server the file is complete.
+     * Without [end] the file waits for [end] to be called, and its path isn't typed until then.
+     */
+    suspend fun send(file: UploadFile, end: Boolean = true, onSent: (Long) -> Unit) {
         withTimeoutOrNull(HANDSHAKE_TIMEOUT_MS) { welcome.await() }
             ?: throw RexError("timeout", "The server didn't accept the upload in time", 0)
         // Opening and reading can block for as long as the file's app takes to fetch it.
         withContext(Dispatchers.IO) { sendBytes(file, onSent) }
-        socket.send(ByteString.EMPTY)
+        if (end) end()
     }
+
+    /** Tells the server the file is complete. False when the stream had already ended. */
+    fun end(): Boolean = !ended.isCompleted && socket.send(ByteString.EMPTY)
+
+    /** True once the server ended the stream, or it dropped. */
+    val isEnded: Boolean get() = ended.isCompleted
 
     private suspend fun sendBytes(file: UploadFile, onSent: (Long) -> Unit) {
         file.open().use { input ->
             val buffer = ByteArray(CHUNK_BYTES)
             while (true) {
+                // Without this a cancelled upload would go on reading the whole file into the queue.
+                currentCoroutineContext().ensureActive()
                 val n = input.read(buffer)
                 if (n < 0) break
                 if (n == 0) continue

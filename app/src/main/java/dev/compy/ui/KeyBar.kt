@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardBackspace
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Keyboard
@@ -70,6 +71,7 @@ private fun iconFor(name: String?): ImageVector? = when (name) {
     "composer" -> Icons.Rounded.EditNote
     "prompt-up" -> Icons.Rounded.KeyboardDoubleArrowUp
     "prompt-down" -> Icons.Rounded.KeyboardDoubleArrowDown
+    "attach" -> Icons.Rounded.AttachFile
     else -> null
 }
 
@@ -168,6 +170,7 @@ private fun RowScope.KeyButton(controller: WorkspaceController, def: KeyDef, onO
     // Not Enter: held a moment too long, it would answer several of an agent's prompts in a row.
     val repeats = def.kind == "key" && def.mods.isEmpty() && def.icon != null && def.key != "enter"
     var pressed by remember { mutableStateOf(false) }
+    var attaching by remember { mutableStateOf(false) }
     val latestComposer = rememberUpdated(onOpenComposer)
     val background by animateColorAsState(
         when {
@@ -202,6 +205,7 @@ private fun RowScope.KeyButton(controller: WorkspaceController, def: KeyDef, onO
                         when {
                             def.kind == "sticky" -> if (tryAwaitRelease()) controller.toggleSticky(bit)
                             def.kind == "composer" -> if (tryAwaitRelease()) latestComposer.value()
+                            def.kind == "insert" -> if (tryAwaitRelease()) attaching = true
                             repeats -> {
                                 controller.press(def)
                                 val repeat = scope.launch {
@@ -232,5 +236,8 @@ private fun RowScope.KeyButton(controller: WorkspaceController, def: KeyDef, onO
             label = "key-tint",
         )
         KeyFace(def, tint)
+        if (def.kind == "insert") {
+            AttachMenu(attaching, { attaching = false }, controller.insert, controller.focusedBlockId?.let { InsertTarget(it) })
+        }
     }
 }

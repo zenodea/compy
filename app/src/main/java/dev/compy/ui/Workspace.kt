@@ -1,6 +1,8 @@
 package dev.compy.ui
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -9,8 +11,6 @@ import androidx.compose.material.icons.rounded.Mic
 import android.speech.RecognizerIntent
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
-import dev.compy.system.uploadLabel
-import dev.compy.system.uploadFiles
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -199,6 +199,7 @@ fun Workspace(
     tray.targetState = minimized.isNotEmpty()
     val progress by connection.progress.collectAsStateWithLifecycle()
     controller.showMessage = onMessage
+    controller.insert = rememberInserter(controller)
     val rootView = LocalView.current
     // A terminal bell is easy to miss on a phone, so feel it when it's from a pane on screen.
     LaunchedEffect(connection, sessionId) {
@@ -565,6 +566,7 @@ fun Workspace(
                                 ) {
                                     WindowPills(controller, view, onMessage, onOpenComposer = { composer = true })
                                 }
+                                UploadStrip(controller)
                                 KeyBar(
                                     controller,
                                     keyboardVisible = imeVisible,
@@ -807,19 +809,6 @@ private fun ActionsMenu(
     val zoomed = window?.zoomedBlockId != null
     val settings by controller.app.settings.collectAsStateWithLifecycle()
     val keepSize = (settings.sizeModes[sessionId] ?: SizeMode.TakeOver) == SizeMode.Keep
-    val context = LocalContext.current
-    // Saved, because Android may recreate the activity while the file picker is open.
-    var uploadTo by rememberSaveable { mutableStateOf<String?>(null) }
-    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        val block = uploadTo ?: return@rememberLauncherForActivityResult
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        connection.act(onMessage) {
-            val files = uploadFiles(context, uris)
-            onMessage("Uploading ${uploadLabel(files)}…")
-            connection.upload(sessionId, block, files)
-            onMessage("Uploaded ${uploadLabel(files)}")
-        }
-    }
 
     Box {
         RoundButton(
@@ -877,12 +866,19 @@ private fun ActionsMenu(
                 },
             )
             DropdownMenuItem(
-                text = { Text("Upload files…") },
+                text = { Text("Insert photo…") },
                 enabled = focused != null,
                 onClick = {
                     open = false
-                    uploadTo = focused
-                    pickFiles.launch(arrayOf("*/*"))
+                    focused?.let { controller.insert?.photos(InsertTarget(it)) }
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Insert file…") },
+                enabled = focused != null,
+                onClick = {
+                    open = false
+                    focused?.let { controller.insert?.files(InsertTarget(it)) }
                 },
             )
             DropdownMenuItem(
@@ -1280,6 +1276,9 @@ private fun ComposerSheet(controller: WorkspaceController, sendsEnter: Boolean, 
     var recentOpen by remember { mutableStateOf(false) }
     var savedOpen by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
+    // Photos and files added here go with the message, to the pane it was opened for.
+    val attachTo = remember { controller.focusedBlockId }
+    val tray = attachTo?.let { controller.insert?.tray(it) }
     // Speaking a message: Android's own voice typing listens and hands back the words.
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
@@ -1288,6 +1287,7 @@ private fun ComposerSheet(controller: WorkspaceController, sendsEnter: Boolean, 
     LaunchedEffect(Unit) { focus.requestFocus() }
     ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp).imePadding()) {
+            tray?.let { AttachmentRow(it, controller.insert) }
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
@@ -1296,6 +1296,7 @@ private fun ComposerSheet(controller: WorkspaceController, sendsEnter: Boolean, 
                 label = { Text("Message for this pane") },
             )
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                AttachButton(controller.insert, attachTo?.let { InsertTarget(it, toMessage = true) })
                 RoundButton(Icons.Rounded.Mic, "Speak a message", size = 40.dp, filled = false, tint = scheme.onSurfaceVariant) {
                     val listen = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -1365,16 +1366,22 @@ private fun ComposerSheet(controller: WorkspaceController, sendsEnter: Boolean, 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(sendsEnter, { value -> controller.app.updateSettings { it.copy(composerSendsEnter = value) } })
                 Text("Press Enter after sending", Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.bodyMedium)
+                val attached = tray?.items?.isNotEmpty() == true
                 Button(
-                    enabled = text.isNotEmpty(),
+                    enabled = (text.isNotEmpty() || attached) && tray?.delivering != true,
                     onClick = {
                         val sent = text
-                        controller.paste(sent)
-                        if (sendsEnter) controller.sendKey(RexKey.ENTER)
                         controller.app.updateSettings { it.copy(composerHistory = Composer.remembered(it.composerHistory, sent, Composer.MAX_RECENT)) }
-                        onClose()
+                        if (tray == null || !attached) {
+                            controller.paste(sent)
+                            if (sendsEnter) controller.sendKey(RexKey.ENTER)
+                            onClose()
+                        } else {
+                            // On the app's scope, so the message still goes if the sheet is swiped away meanwhile.
+                            controller.app.scope.launch(Dispatchers.Main) { sendWithAttachments(controller, tray, sent, sendsEnter, onSent = onClose) }
+                        }
                     },
-                ) { Text("Send") }
+                ) { Text(if (tray?.delivering == true) "Sending…" else "Send") }
             }
         }
     }

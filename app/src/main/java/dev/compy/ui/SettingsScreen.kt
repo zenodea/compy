@@ -78,6 +78,10 @@ import dev.compy.system.AppIcons
 import dev.compy.system.batteryExemptionIntent
 import dev.compy.system.isIgnoringBatteryOptimizations
 import dev.compy.system.notificationSettingsIntent
+import dev.compy.system.PhotoShrink
+import dev.compy.system.RecentScreenshots
+import androidx.activity.compose.LocalActivity
+import android.content.Intent
 import dev.compy.data.DefaultKeyBar
 import dev.compy.data.KeyDef
 import dev.compy.data.Settings
@@ -433,6 +437,46 @@ private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> 
                     }
                     SwitchRow("Keep keyboard open", "Open the keyboard again when you come back to a terminal", settings.keepKeyboardOpen) { on ->
                         update { it.copy(keepKeyboardOpen = on) }
+                    }
+                }
+            }
+            item {
+                Group("Photos and files") {
+                    SwitchRow(
+                        "Shrink photos before sending",
+                        "Sends large photos at ${PhotoShrink.LONGEST_SIDE} pixels on the longest side, plenty for an agent to read. The photos on your phone stay as they are.",
+                        settings.shrinkPhotos,
+                    ) { v -> update { it.copy(shrinkPhotos = v) } }
+                    val photos = remember(resumes) { RecentScreenshots.access(context) }
+                    val activity = LocalActivity.current
+                    val askForPhotos = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+                        resumes++
+                        if (result.values.any { it }) {
+                            update { it.copy(suggestScreenshots = true) }
+                        } else if (activity?.shouldShowRequestPermissionRationale(android.Manifest.permission.READ_MEDIA_IMAGES) == false) {
+                            // Android has stopped asking, so the only way left is its settings page.
+                            Toast.makeText(context, "Allow Photos for Compy to suggest screenshots", Toast.LENGTH_LONG).show()
+                            runCatching {
+                                context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                            }
+                        }
+                    }
+                    val suggesting = settings.suggestScreenshots && photos != RecentScreenshots.Access.None
+                    SwitchRow(
+                        "Suggest recent screenshots",
+                        when {
+                            suggesting && photos == RecentScreenshots.Access.Chosen ->
+                                "Compy sees only the photos you chose, and new screenshots aren't among them. Allow all photos in Android's settings."
+                            suggesting -> "Offers a screenshot from the last few minutes when you add a photo"
+                            else -> "Offers a screenshot from the last few minutes when you add a photo. Compy asks to see your photos for this."
+                        },
+                        suggesting,
+                    ) { on ->
+                        when {
+                            !on -> update { it.copy(suggestScreenshots = false) }
+                            photos == RecentScreenshots.Access.None -> askForPhotos.launch(RecentScreenshots.permissions)
+                            else -> update { it.copy(suggestScreenshots = true) }
+                        }
                     }
                 }
             }

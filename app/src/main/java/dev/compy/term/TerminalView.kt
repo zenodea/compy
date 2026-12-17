@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.RenderNode
+import android.net.Uri
 import android.os.SystemClock
 import android.text.InputType
 import android.view.ActionMode
@@ -75,6 +76,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         /** Hands text to another app through Android's share sheet. */
         fun shareText(text: String)
         fun showMessage(text: String)
+        /** Pictures the keyboard sent, such as one from its clipboard, while [keep] holds the right to read them. */
+        fun insertContent(uris: List<Uri>, keep: Any): Boolean = false
     }
 
     var host: Host? = null
@@ -297,6 +300,12 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     init {
         measureCell()
         interactive = true
+        // A picture from the keyboard goes to the pane's machine as a file, and its path is typed.
+        setOnReceiveContentListener(arrayOf("image/*")) { _, payload ->
+            val clip = payload.clip
+            val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+            if (uris.isNotEmpty() && host?.insertContent(uris, payload) == true) null else payload
+        }
     }
 
     fun bind(newSession: TerminalSource?) {
@@ -1481,6 +1490,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_ENTER_ACTION or
             EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        // Tells keyboards they may send pictures, which arrive through the listener set up in init.
+        outAttrs.contentMimeTypes = receiveContentMimeTypes
         return TerminalInputConnection()
     }
 

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The one folder the camera app is handed: where a photo the person takes to send to a pane is saved. -->
+<paths>
+    <cache-path name="camera" path="camera/" />
+</paths>

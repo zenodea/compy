@@ -26,7 +26,7 @@ data class SavedServer(val id: String, val label: String, val url: String)
 
 @Serializable
 data class KeyDef(
-    /** One of `key`, `sticky`, `text`, `paste`, `composer`, `keyboard`. */
+    /** One of `key`, `sticky`, `text`, `paste`, `composer`, `keyboard`, `insert`. */
     val kind: String,
     val label: String,
     val icon: String? = null,
@@ -112,6 +112,10 @@ data class Settings(
     val importedThemes: List<dev.compy.term.ImportedTheme> = emptyList(),
     /** How long a blinking cursor stays shown, and then hidden, in milliseconds. */
     val cursorBlinkMs: Int = 530,
+    /** Send large photos as smaller copies, which is plenty for an agent to read. */
+    val shrinkPhotos: Boolean = false,
+    /** Offer a screenshot taken in the last few minutes where photos are added. Needs the photos permission. */
+    val suggestScreenshots: Boolean = false,
 )
 
 /** The most entries kept of anything remembered per pane, session or server. */
@@ -172,6 +176,7 @@ object DefaultKeyBar {
         KeyDef("key", "⇧⇥", key = "tab", mods = "shift"),
         KeyDef("prompt", "Previous prompt", icon = "prompt-up", key = "-1"),
         KeyDef("prompt", "Next prompt", icon = "prompt-down", key = "1"),
+        KeyDef("insert", "Attach", icon = "attach"),
     )
 
     /** A plain name and group for a key, shown in the editor. */
@@ -185,6 +190,7 @@ object DefaultKeyBar {
         "del" -> Info("Delete", "Essentials")
         "Paste" -> Info("Paste", "Essentials")
         "Compose" -> Info("Compose", "Essentials")
+        "Attach" -> Info("Photo or file", "Essentials")
         "ctrl" -> Info("Control (latches)", "Modifiers")
         "opt" -> Info("Option (latches)", "Modifiers")
         "shift" -> Info("Shift (latches)", "Modifiers")

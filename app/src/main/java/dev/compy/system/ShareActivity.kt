@@ -117,7 +117,7 @@ private fun FileShare(app: AppState, uris: List<Uri>, onDone: () -> Unit) {
     var target by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(uris) {
-        files = runCatching { uploadFiles(context, uris) }.getOrElse {
+        files = runCatching { uploadFiles(context, uris, app.settings.value.shrinkPhotos) }.getOrElse {
             failed = it.message ?: "Couldn't read the shared files"
             emptyList()
         }

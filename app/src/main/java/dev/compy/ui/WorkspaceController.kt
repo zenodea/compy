@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -323,13 +324,16 @@ class WorkspaceController(
                 val character = def.key.takeIf { it.startsWith("key_") || it.startsWith("digit_") }?.substringAfter('_')
                 sendKey(RexKey(def.key, mods, unshifted = character?.firstOrNull()?.code ?: 0))
             }
-            "paste" -> clipboardText()?.let { pasteChecked(it) }
+            "paste" -> if (insert?.pasteClipboardImage(InsertTarget(target() ?: return)) != true) clipboardText()?.let { pasteChecked(it) }
             "prompt" -> focusedView()?.jumpPrompt(def.key.toIntOrNull() ?: return)
         }
     }
 
     /** Set by the screen so views and commands can show a short message. */
     var showMessage: (String) -> Unit = {}
+
+    /** Set by the screen: gets photos and files from the phone into panes. */
+    var insert: Inserter? = null
 
     fun host(blockId: String, onTap: () -> Unit) = object : TerminalView.Host {
         override fun showMessage(text: String) = this@WorkspaceController.showMessage(text)
@@ -371,7 +375,14 @@ class WorkspaceController(
         override fun shareText(text: String) = share(text)
 
         override fun copyText(text: String) = copy(text)
-        override fun clipboardText() = this@WorkspaceController.clipboardText()
+        // A picture on the clipboard is sent as a file, and there's no text to paste.
+        override fun clipboardText() =
+            if (insert?.pasteClipboardImage(InsertTarget(blockId)) == true) null else this@WorkspaceController.clipboardText()
+        override fun insertContent(uris: List<Uri>, keep: Any): Boolean {
+            val inserter = insert ?: return false
+            inserter.receive(InsertTarget(blockId), uris, keep)
+            return true
+        }
 
         override fun openUrl(url: String) = openLink(blockId, url)
         override fun openPath(path: String) = this@WorkspaceController.openPath(blockId, path)

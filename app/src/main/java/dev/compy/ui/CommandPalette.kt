@@ -172,6 +172,9 @@ fun CommandPalette(
         focused?.let { block ->
             add("Save this pane to read offline", "history keep archive download export later") { controller.savePane(block) }
             add("Share a picture of this pane", "screenshot image send export") { controller.sharePicture(block) }
+            add("Insert photo…", "picture image gallery upload attach send path") { controller.insert?.photos(InsertTarget(block)) }
+            add("Insert file…", "document upload attach send path") { controller.insert?.files(InsertTarget(block)) }
+            add("Take photo…", "camera picture upload attach send path") { controller.insert?.camera(InsertTarget(block)) }
             if (block in controller.app.settings.value.paneFontSizes) {
                 add("Reset this pane's text size", "font zoom pinch") { controller.resetFontSize(block) }
             }
