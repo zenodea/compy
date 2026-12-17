@@ -1,11 +1,12 @@
 package dev.compy.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -14,7 +15,22 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.input.ImeAction
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -106,6 +122,8 @@ internal fun isVpnOn(context: Context): Boolean {
 @Composable
 fun AddServerScreen(app: AppState, canGoBack: Boolean, onDone: () -> Unit) {
     val context = LocalContext.current
+    val haptics = LocalHaptics.current
+    val servers by app.servers.collectAsStateWithLifecycle()
     var address by rememberSaveable { mutableStateOf("") }
     var label by rememberSaveable { mutableStateOf("") }
     var scanning by rememberSaveable { mutableStateOf(false) }
@@ -113,19 +131,24 @@ fun AddServerScreen(app: AppState, canGoBack: Boolean, onDone: () -> Unit) {
     // Not saved: restored as true with no test running, it would leave the button off for good.
     var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    if (canGoBack) BackHandler(onBack = onDone)
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) scanning = true else error = "Compy needs the camera to scan a pairing code. You can type the address instead."
     }
+    // Two copies of one server list the same panes twice, which the activity list can't show.
+    // Said while typing, so it's no surprise after pressing Connect.
+    val duplicate = normalizeServerUrl(address, BuildConfig.ALLOW_CLEARTEXT).getOrNull()
+        ?.let { url -> servers.any { it.url.equals(url, ignoreCase = true) } } == true
 
     fun connect(input: String) {
+        if (testing) return
         val url = normalizeServerUrl(input, BuildConfig.ALLOW_CLEARTEXT).getOrElse {
             error = it.message
+            haptics.reject()
             return
         }
-        // Two copies of one server list the same panes twice, which the activity list can't show.
         if (app.servers.value.any { it.url.equals(url, ignoreCase = true) }) {
             error = "That server is already in Compy"
+            haptics.reject()
             return
         }
         error = null
@@ -134,94 +157,167 @@ fun AddServerScreen(app: AppState, canGoBack: Boolean, onDone: () -> Unit) {
             val result = testServer(url)
             testing = false
             result.onSuccess {
+                haptics.confirm()
                 app.addServer(label.ifBlank { defaultLabel(url) }, url)
                 onDone()
             }.onFailure {
+                haptics.reject()
                 error = explain(context, url, it)
             }
         }
     }
 
     val scheme = MaterialTheme.colorScheme
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(scheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        if (canGoBack) RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", filled = false, onClick = onDone)
-        Text("Connect to Rex", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.headlineSmall)
-        Text(
-            "Join the same tailnet with the Tailscale app, then run this on the computer running Rex:",
-            style = MaterialTheme.typography.bodyMedium,
-            color = scheme.onSurfaceVariant,
-        )
-        Text(
-            "rex server tailscale on\nrex server tailscale pair",
+    PredictiveBackSurface(onBack = onDone, enabled = canGoBack) {
+        Column(
             Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(scheme.surfaceContainer)
-                .padding(14.dp),
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        if (scanning) {
-            QrScanner(
-                Modifier.fillMaxWidth().height(300.dp).clip(RoundedCornerShape(18.dp)),
-                onFailed = {
-                    scanning = false
-                    error = "Compy couldn't start the camera. You can type the address instead."
-                },
-                onCode = { code ->
-                    scanning = false
-                    address = code
-                    connect(code)
-                },
-            )
-            TextButton(onClick = { scanning = false }) { Text("Cancel scan") }
-        } else {
-            Button(
-                onClick = {
-                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                        scanning = true
-                    } else {
-                        cameraPermission.launch(Manifest.permission.CAMERA)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(48.dp),
+                .fillMaxSize()
+                .background(scheme.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Icon(Icons.Rounded.QrCodeScanner, null, Modifier.height(18.dp))
-                Text("Scan pairing code", Modifier.padding(start = 8.dp))
+                if (canGoBack) RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", filled = false, onClick = onDone)
+                Text("Connect to Rex", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "Join the same tailnet with the Tailscale app, then run this on the computer running Rex:",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+                CopyableCommand("rex server tailscale on\nrex server tailscale pair")
+                if (scanning) {
+                    QrScanner(
+                        Modifier.fillMaxWidth().height(300.dp).clip(RoundedCornerShape(18.dp)),
+                        onFailed = {
+                            scanning = false
+                            error = "Compy couldn't start the camera. You can type the address instead."
+                        },
+                        onCode = { code ->
+                            scanning = false
+                            address = code
+                            connect(code)
+                        },
+                    )
+                    TextButton(onClick = { scanning = false }) { Text("Cancel scan") }
+                } else {
+                    Button(
+                        onClick = {
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                scanning = true
+                            } else {
+                                cameraPermission.launch(Manifest.permission.CAMERA)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Icon(Icons.Rounded.QrCodeScanner, null, Modifier.height(18.dp))
+                        Text("Scan pairing code", Modifier.padding(start = 8.dp))
+                    }
+                }
+                Text("Or enter the address", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+                OutlinedTextField(
+                    address,
+                    {
+                        address = it
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Address") },
+                    placeholder = { Text("rex.your-tailnet.ts.net") },
+                    singleLine = true,
+                    isError = duplicate,
+                    // Always there, so the line under the field changes its words rather than pushing the form down.
+                    supportingText = { Text(if (duplicate) "That server is already in Compy" else "The pairing code gives it, or type it") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                )
+                OutlinedTextField(
+                    label, { label = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Name (optional)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { if (address.isNotBlank() && !duplicate) connect(address) }),
+                )
+            }
+            // Under the scrolling part, with the button, so what went wrong shows where the eye is.
+            AnimatedVisibility(
+                error != null,
+                enter = expandVertically(Motion.spatial()) + fadeIn(Motion.enter()),
+                exit = shrinkVertically(Motion.spatial()) + fadeOut(Motion.exit()),
+            ) {
+                // Kept while it leaves, so the words don't vanish before the space closes.
+                val shown = remember { arrayOf("") }
+                error?.let { shown[0] = it }
+                Text(shown[0], Modifier.padding(horizontal = 20.dp).padding(top = 8.dp), color = scheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+            // Outside the scrolling part, so it sits just above the keyboard and is always in reach.
+            FilledTonalButton(
+                onClick = { connect(address) },
+                enabled = !testing && address.isNotBlank() && !duplicate,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).height(48.dp),
+            ) {
+                if (testing) {
+                    CircularProgressIndicator(Modifier.padding(end = 8.dp).size(16.dp), strokeWidth = 2.dp)
+                    Text("Connecting…")
+                } else {
+                    Text("Connect")
+                }
             }
         }
-        Text("Or enter the address", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
-        OutlinedTextField(
-            address, { address = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Address") },
-            placeholder = { Text("rex.your-tailnet.ts.net") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-        )
-        OutlinedTextField(
-            label, { label = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Name (optional)") },
-            singleLine = true,
-        )
-        error?.let { Text(it, color = scheme.error, style = MaterialTheme.typography.bodyMedium) }
-        FilledTonalButton(onClick = { connect(address) }, enabled = !testing && address.isNotBlank(), modifier = Modifier.fillMaxWidth().height(48.dp)) {
-            if (testing) {
-                CircularProgressIndicator(Modifier.padding(end = 8.dp).height(16.dp), strokeWidth = 2.dp)
-                Text("Connecting…")
-            } else {
-                Text("Connect")
+    }
+}
+
+/** A command to run, copied whole with a tap, and saying so for a moment after. */
+@Composable
+private fun CopyableCommand(command: String) {
+    val context = LocalContext.current
+    val haptics = LocalHaptics.current
+    val scheme = MaterialTheme.colorScheme
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_500)
+            copied = false
+        }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(scheme.surfaceContainer)
+            .clickable(onClickLabel = "Copy") {
+                runCatching {
+                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Rex command", command))
+                }.onSuccess {
+                    haptics.confirm()
+                    copied = true
+                }
+            }
+            .padding(start = 14.dp, top = 14.dp, bottom = 14.dp, end = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(command, Modifier.weight(1f), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+        AnimatedContent(copied, transitionSpec = { Motion.fadeThrough() }, label = "copied") { done ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (done) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                    null,
+                    Modifier.size(18.dp),
+                    tint = if (done) scheme.primary else scheme.onSurfaceVariant,
+                )
+                Text(
+                    if (done) "Copied" else "Copy",
+                    Modifier.padding(start = 6.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (done) scheme.primary else scheme.onSurfaceVariant,
+                )
             }
         }
     }

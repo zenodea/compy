@@ -1,6 +1,5 @@
 package dev.compy.ui
 
-import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -26,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +46,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,10 +106,10 @@ fun GoToAnything(app: AppState, onClose: () -> Unit) {
     LaunchedEffect(query) { list.scrollToItem(0) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    val view = LocalView.current
+    val haptics = LocalHaptics.current
     val scheme = MaterialTheme.colorScheme
     fun pick(place: Place) {
-        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        haptics.confirm()
         onClose()
         go(app, place)
     }
@@ -153,16 +152,15 @@ fun GoToAnything(app: AppState, onClose: () -> Unit) {
             }
             LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp)) {
                 items(shown, key = { it.key }) { place ->
-                    PlaceRow(place, statusAll, attentionAll) { pick(place) }
+                    PlaceRow(place, statusAll, attentionAll, Modifier.animateItem(fadeInSpec = Motion.enter(Motion.BRISK), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit(Motion.QUICK))) { pick(place) }
                 }
                 if (shown.isEmpty()) {
                     item(key = "empty") {
-                        Text(
-                            if (places.isEmpty()) "Nothing to go to yet. Connect to a server first." else "Nothing matches \"${query.trim()}\"",
-                            Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = scheme.onSurfaceVariant,
-                        )
+                        if (places.isEmpty()) {
+                            EmptyState(Icons.Rounded.LinkOff, "Nothing to go to yet", "Connect to a server first", Modifier.fillMaxWidth().animateItem())
+                        } else {
+                            EmptyState(Icons.Rounded.SearchOff, "Nothing matches \u201c${query.trim()}\u201d", "Try fewer letters, or part of a folder or program name", Modifier.fillMaxWidth().animateItem())
+                        }
                     }
                 }
             }
@@ -192,11 +190,12 @@ private fun PlaceRow(
     place: Place,
     statuses: Map<String, dev.compy.rex.ProgramStatus>,
     attention: Set<String>,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(16.dp))

@@ -3,8 +3,8 @@ package dev.compy.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -13,6 +13,10 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,6 +34,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -38,7 +43,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -77,9 +84,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.AppState
@@ -166,12 +177,23 @@ fun Sidebar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                val pillWidth by animateDpAsState(if (searching) maxWidth else 160.dp, motion(), label = "search")
+                // Four buttons, each taking touches across 48 dp.
+                val pillWidth by animateDpAsState(if (searching) maxWidth else 192.dp, Motion.spatial(), label = "search")
+                val titleShown by animateFloatAsState(if (searching) 0f else 1f, Motion.effects(), label = "title")
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                // Says where you are; it gives way to the search field, and to the buttons when narrow.
+                Text(
+                    "Sessions",
+                    Modifier.weight(1f).padding(start = 6.dp).graphicsLayer { alpha = titleShown },
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                )
                 AnimatedVisibility(
                     !searching,
-                    enter = expandHorizontally(motion()) + fadeIn(motion(MOTION_SHORT)),
-                    exit = shrinkHorizontally(motion()) + fadeOut(motion(MOTION_SHORT)),
+                    enter = expandHorizontally(Motion.spatial()) + fadeIn(Motion.enter()),
+                    exit = shrinkHorizontally(Motion.spatial()) + fadeOut(Motion.exit()),
                 ) {
                     RoundButton(Icons.Rounded.Add, "New session", modifier = Modifier.padding(end = 8.dp)) { creating = true }
                 }
@@ -200,7 +222,9 @@ fun Sidebar(
         }
         val servers = connections.values.toList()
         val activity = if (settings.activityMode) activityData(servers, query) else null
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 8.dp)) {
+        val tree = if (activity == null) sessionTree(servers, query, onMessage) else emptyList()
+        val list = rememberLazyListState()
+        LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(bottom = 8.dp)) {
             if (activity != null) {
                 // Rows keep their identity across groups, so they glide when their status changes.
                 Priority.entries.forEach { priority ->
@@ -209,7 +233,8 @@ fun Sidebar(
                         item(key = "group-${priority.name}") {
                             Text(
                                 priority.title,
-                                Modifier.animateItem().padding(start = 18.dp, top = 12.dp, bottom = 4.dp),
+                                rowMotion()
+                                    .padding(start = 18.dp, top = 12.dp, bottom = 4.dp),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = scheme.onSurfaceVariant,
                             )
@@ -219,7 +244,7 @@ fun Sidebar(
                                 title = activity.titles[row.block.id] ?: row.window.displayTitle(activity.titles),
                                 subtitle = row.status?.message ?: row.session.label,
                                 selected = false,
-                                modifier = Modifier.animateItem(),
+                                modifier = rowMotion(),
                                 tile = {
                                     Box(contentAlignment = Alignment.TopEnd) {
                                         ProgramTile(ProgramNames.candidates(row.status?.app, activity.programs[row.block.id]))
@@ -236,10 +261,76 @@ fun Sidebar(
                     }
                 }
             } else {
-                servers.forEach { connection ->
-                    item(key = connection.config.id) {
-                        Box(Modifier.animateItem()) {
-                            ServerSection(connection, selection, query, settings.collapsedSessions, app, onOpened, onMessage)
+                // Every server, session and window is a row of its own, so rows come and go
+                // with a fade and the rest glide, and only the rows on screen are drawn.
+                tree.forEach { server ->
+                    val serverId = server.connection.config.id
+                    item(key = rowKey("server", serverId)) {
+                        ServerHeader(server.connection, app, onOpened, onMessage, rowMotion())
+                    }
+                    if (server.sessions.isEmpty() && server.state == ConnectionState.Connected && query.isBlank()) {
+                        item(key = rowKey("empty", serverId)) {
+                            NoSessions(server.connection, app, onOpened, onMessage, rowMotion())
+                        }
+                    }
+                    val reorder = server.reorder
+                    val slots = { sessionSlots(list, serverId) }
+                    val laidOutTop = { id: String -> laidOutTop(list, serverId, id) }
+                    server.shown.forEach { session ->
+                        val view = server.views[session.id]
+                        val held = reorder.dragging == session.id
+                        // Placed by hand while dragged or gliding home, so the list mustn't also animate it.
+                        val moving = held || reorder.settling == session.id
+                        val collapsed = session.id in settings.collapsedSessions
+                        item(key = rowKey("session", serverId, session.id)) {
+                            SessionHeader(
+                                session = session,
+                                collapsed = collapsed,
+                                reorder = reorder,
+                                modifier = rowMotion(moving).sessionSlot(reorder, session.id) { laidOutTop(session.id) },
+                                handle = Modifier.sessionHandle(
+                                    reorder, session.id, server.sessions,
+                                    enabled = query.isBlank() && server.sessions.size > 1,
+                                    list = list, slots = slots, laidOutTop = laidOutTop,
+                                ),
+                                onNewWindow = { server.connection.newWindow(session.id, onMessage) },
+                                onToggle = {
+                                    app.updateSettings {
+                                        it.copy(collapsedSessions = if (collapsed) it.collapsedSessions - session.id else it.collapsedSessions + session.id)
+                                    }
+                                },
+                            )
+                        }
+                        // A session being dragged is only its name, so it is small and easy to place.
+                        if (collapsed || held || view == null) return@forEach
+                        view.windows.forEach { window ->
+                            val title = window.displayTitle(server.titles)
+                            if (query.isNotBlank() && !title.contains(query, true) && !session.label.contains(query, true)) return@forEach
+                            item(key = rowKey("window", serverId, session.id, window.id)) {
+                                SessionWindowRow(
+                                    server.connection, session, view, window, selection, app, onOpened, onMessage,
+                                    rowMotion(moving).sessionSlot(reorder, session.id) { laidOutTop(session.id) },
+                                )
+                            }
+                        }
+                        val loose = server.detached[session.id].orEmpty()
+                        if (loose.isNotEmpty() && (query.isBlank() || session.label.contains(query, true))) {
+                            item(key = rowKey("detached", serverId, session.id)) {
+                                WindowRow(
+                                    title = if (loose.size == 1) "1 detached pane" else "${loose.size} detached panes",
+                                    subtitle = "Running outside any window",
+                                    selected = false,
+                                    modifier = rowMotion(moving).sessionSlot(reorder, session.id) { laidOutTop(session.id) },
+                                    tile = {
+                                        Icon(Icons.Rounded.LinkOff, null, Modifier.size(22.dp), tint = scheme.onSurfaceVariant)
+                                    },
+                                    onClick = {
+                                        app.select(Selection(serverId, session.id))
+                                        app.showDetached(session.id)
+                                        onOpened()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -249,7 +340,7 @@ fun Sidebar(
                 item(key = "saved-panes") {
                     Row(
                         Modifier
-                            .animateItem()
+                            .animateItem(fadeInSpec = Motion.enter(), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit())
                             .padding(horizontal = 8.dp)
                             .padding(top = 10.dp)
                             .clip(RoundedCornerShape(12.dp))
@@ -270,7 +361,7 @@ fun Sidebar(
             item(key = "add-server") {
                 Row(
                     Modifier
-                        .animateItem()
+                        .animateItem(fadeInSpec = Motion.enter(), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit())
                         .padding(horizontal = 8.dp, vertical = 10.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(onClick = onAddServer)
@@ -337,25 +428,16 @@ private fun ToolPill(
     }
 }
 
+/** A server's name, how it's connected, and its menu. Its sessions are the rows under it. */
 @Composable
-private fun ServerSection(
+private fun ServerHeader(
     connection: ServerConnection,
-    selection: Selection?,
-    query: String,
-    collapsed: Set<String>,
     app: AppState,
     onOpened: () -> Unit,
     onMessage: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val state by connection.state.collectAsStateWithLifecycle()
-    val sessions by connection.sessions.collectAsStateWithLifecycle()
-    val views by connection.views.collectAsStateWithLifecycle()
-    val statuses by connection.statuses.collectAsStateWithLifecycle()
-    val attention by connection.attention.collectAsStateWithLifecycle()
-    val titles by connection.titles.collectAsStateWithLifecycle()
-    val programs by connection.programs.collectAsStateWithLifecycle()
-    val folders by connection.folders.collectAsStateWithLifecycle()
-    val progress by connection.progress.collectAsStateWithLifecycle()
     val serverLabel by connection.label.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
@@ -367,9 +449,9 @@ private fun ServerSection(
     val saved by app.servers.collectAsStateWithLifecycle()
     val scheme = MaterialTheme.colorScheme
 
-    Column {
+    Column(modifier) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Rounded.Laptop, null, Modifier.size(20.dp), tint = scheme.onSurface)
@@ -393,7 +475,7 @@ private fun ServerSection(
                 }
             }
             Box {
-                RoundButton(Icons.Rounded.MoreHoriz, "Server options", size = 36.dp, filled = false, tint = scheme.onSurfaceVariant) { menu = true }
+                RoundButton(Icons.Rounded.MoreHoriz, "Server options", size = 48.dp, filled = false, tint = scheme.onSurfaceVariant) { menu = true }
                 DropdownMenu(menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("New session") }, onClick = {
                         menu = false
@@ -430,36 +512,6 @@ private fun ServerSection(
                 }
             }
         }
-        if (sessions.isEmpty() && state == ConnectionState.Connected) {
-            Text(
-                "Start a session",
-                Modifier
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .clip(CircleShape)
-                    .background(scheme.primary)
-                    .clickable { creating = true }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.labelLarge,
-                color = scheme.onPrimary,
-            )
-        }
-        val reorder = rememberSessionReorder(connection, sessions, onMessage)
-        // Keyed, so a session being dragged keeps its gesture as the others move round it.
-        reorder.ordered(sessions).forEach { session -> key(session.id) {
-            val view = views[session.id]
-            val matches = query.isBlank() || session.label.contains(query, ignoreCase = true) ||
-                view?.windows?.any { it.displayTitle(titles).contains(query, ignoreCase = true) } == true
-            if (matches) {
-                CompositionLocalProvider(LocalBlockProgress provides progress) {
-                    Column(Modifier.sessionSlot(reorder, session.id)) {
-                        SessionGroup(
-                            connection, session, view, selection, query, statuses, attention, titles, programs, folders, session.id in collapsed, app, onOpened, onMessage,
-                            handle = Modifier.sessionHandle(reorder, session.id, sessions, enabled = query.isBlank() && sessions.size > 1),
-                        )
-                    }
-                }
-            }
-        } }
     }
     importing?.let { hosts ->
         AlertDialog(
@@ -592,28 +644,139 @@ private fun NewSessionDialog(
     )
 }
 
+/** A server's sessions as the list shows them. */
+private class ServerTree(
+    val connection: ServerConnection,
+    val state: ConnectionState,
+    /** All its sessions, in the server's order. */
+    val sessions: List<SessionSummary>,
+    /** The ones on show: in the order being dragged into, and only those a search finds. */
+    val shown: List<SessionSummary>,
+    val views: Map<String, SessionView>,
+    /** Window titles, read only while searching. */
+    val titles: Map<String, String>,
+    val detached: Map<String, List<BlockInfo>>,
+    val reorder: SessionReorder,
+)
+
+/** What the session list needs to know of each server to lay out its rows. */
 @Composable
-private fun SessionGroup(
-    connection: ServerConnection,
+private fun sessionTree(servers: List<ServerConnection>, query: String, onMessage: (String) -> Unit): List<ServerTree> =
+    servers.map { connection ->
+        key(connection.config.id) {
+            val state by connection.state.collectAsStateWithLifecycle()
+            val sessions by connection.sessions.collectAsStateWithLifecycle()
+            val views by connection.views.collectAsStateWithLifecycle()
+            val detached by connection.detached.collectAsStateWithLifecycle()
+            // Programs retitle their windows often; the list only needs titles here to search them.
+            // Each row reads its own.
+            val titles = if (query.isBlank()) emptyMap() else connection.titles.collectAsStateWithLifecycle().value
+            val reorder = rememberSessionReorder(connection, sessions, onMessage)
+            val shown = reorder.ordered(sessions).filter { session ->
+                query.isBlank() || session.label.contains(query, ignoreCase = true) ||
+                    views[session.id]?.windows?.any { it.displayTitle(titles).contains(query, ignoreCase = true) } == true
+            }
+            ServerTree(connection, state, sessions, shown, views, titles, detached, reorder)
+        }
+    }
+
+/** Rows of the session list are keyed by what they show, so each keeps its place and state as others come and go. */
+private const val ROW_KEY_SEPARATOR = "\u001F"
+
+private fun rowKey(vararg parts: String) = parts.joinToString(ROW_KEY_SEPARATOR)
+
+/** The kinds of row that belong to a session, whose keys carry the session's id third. */
+private val SESSION_ROWS = setOf("session", "window", "detached")
+
+/** How a row of the session list arrives, leaves and moves. A row placed by hand doesn't also glide. */
+private fun LazyItemScope.rowMotion(placedByHand: Boolean = false): Modifier = Modifier.animateItem(
+    // Fades in once the rows below have mostly made room, so the two are never drawn over each other.
+    fadeInSpec = Motion.enter(Motion.BRISK, delay = Motion.QUICK),
+    placementSpec = if (placedByHand) null else Motion.spatialOffset(),
+    // Gone quickly, for the same reason, as the rows below close the gap.
+    fadeOutSpec = Motion.exit(Motion.QUICK),
+)
+
+/** Where each of a server's sessions on screen is, from its name to its last row, top to bottom. */
+private fun sessionSlots(list: LazyListState, serverId: String): List<SessionSlot> {
+    val slots = ArrayList<SessionSlot>()
+    for (item in list.layoutInfo.visibleItemsInfo) {
+        val parts = (item.key as? String)?.split(ROW_KEY_SEPARATOR) ?: continue
+        if (parts.size < 3 || parts[0] !in SESSION_ROWS || parts[1] != serverId) continue
+        val top = item.offset.toFloat()
+        val bottom = (item.offset + item.size).toFloat()
+        val last = slots.lastOrNull()
+        if (last != null && last.id == parts[2]) slots[slots.lastIndex] = last.copy(bottom = bottom) else slots += SessionSlot(parts[2], top, bottom)
+    }
+    return slots
+}
+
+/** Where the list has put a session's name, or null when it's off screen. */
+private fun laidOutTop(list: LazyListState, serverId: String, sessionId: String): Float? {
+    val key = rowKey("session", serverId, sessionId)
+    return list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.offset?.toFloat()
+}
+
+/** A server with nothing running yet, and the one thing to do about it. */
+@Composable
+private fun NoSessions(connection: ServerConnection, app: AppState, onOpened: () -> Unit, onMessage: (String) -> Unit, modifier: Modifier) {
+    var creating by remember { mutableStateOf(false) }
+    EmptyState(
+        Icons.Rounded.Terminal,
+        "No sessions here yet",
+        "A session holds your terminals and keeps them running on the server when you leave.",
+        modifier.fillMaxWidth(),
+        action = "Start a session",
+        onAction = { creating = true },
+    )
+    if (creating) {
+        NewSessionDialog(
+            servers = listOf(connection),
+            preferred = connection.config.id,
+            onDismiss = { creating = false },
+            onCreated = { _, id ->
+                creating = false
+                app.select(Selection(connection.config.id, id))
+                onOpened()
+            },
+            onMessage = onMessage,
+        )
+    }
+}
+
+/**
+ * A session's name. A tap anywhere on it folds its windows away or brings them back; holding it
+ * and dragging moves the session up or down the list.
+ */
+@Composable
+private fun SessionHeader(
     session: SessionSummary,
-    view: SessionView?,
-    selection: Selection?,
-    query: String,
-    statuses: Map<String, ProgramStatus>,
-    attention: Set<String>,
-    titles: Map<String, String>,
-    programs: Map<String, String>,
-    folders: Map<String, String>,
     collapsed: Boolean,
-    app: AppState,
-    onOpened: () -> Unit,
-    onMessage: (String) -> Unit,
+    reorder: SessionReorder,
+    modifier: Modifier,
     /** Held and dragged, it moves the session up or down the list. */
-    handle: Modifier = Modifier,
+    handle: Modifier,
+    onNewWindow: () -> Unit,
+    onToggle: () -> Unit,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val haptics = LocalHaptics.current
+    val turn by animateFloatAsState(if (collapsed) 180f else 0f, Motion.spatial(), label = "fold")
     Row(
-        Modifier.fillMaxWidth().then(handle).padding(start = 18.dp, end = 8.dp, top = 12.dp),
+        modifier
+            .fillMaxWidth()
+            .padding(start = 8.dp, end = 8.dp, top = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .then(handle)
+            .clickable(onClickLabel = if (collapsed) "Show windows" else "Hide windows", role = Role.Button) {
+                // Letting go of a hold that lifted the session, without moving it, isn't a tap.
+                if (reorder.dragging == null && System.currentTimeMillis() - reorder.droppedAt > 400) {
+                    haptics.toggle(collapsed)
+                    onToggle()
+                }
+            }
+            .heightIn(min = 48.dp)
+            .padding(start = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -624,62 +787,78 @@ private fun SessionGroup(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        RoundButton(Icons.Rounded.Add, "New window in ${session.label}", size = 30.dp, filled = false, tint = muted) {
-            connection.newWindow(session.id, onMessage)
+        RoundButton(Icons.Rounded.Add, "New window in ${session.label}", size = 48.dp, filled = false, tint = muted, onClick = onNewWindow)
+        Icon(Icons.Rounded.ExpandLess, null, Modifier.padding(start = 2.dp, end = 12.dp).size(20.dp).rotate(turn), tint = muted)
+    }
+}
+
+/** One window of a session. Held, it offers to rename or close the window, without opening it. */
+@Composable
+private fun SessionWindowRow(
+    connection: ServerConnection,
+    session: SessionSummary,
+    view: SessionView,
+    window: WindowView,
+    selection: Selection?,
+    app: AppState,
+    onOpened: () -> Unit,
+    onMessage: (String) -> Unit,
+    modifier: Modifier,
+) {
+    // Read here rather than for the whole list, so a busy agent redraws its own row and nothing else.
+    val statuses by connection.statuses.collectAsStateWithLifecycle()
+    val attention by connection.attention.collectAsStateWithLifecycle()
+    val titles by connection.titles.collectAsStateWithLifecycle()
+    val programs by connection.programs.collectAsStateWithLifecycle()
+    val folders by connection.folders.collectAsStateWithLifecycle()
+    val progress by connection.progress.collectAsStateWithLifecycle()
+    val haptics = LocalHaptics.current
+    val scheme = MaterialTheme.colorScheme
+    val title = window.displayTitle(titles)
+    val selected = selection?.serverId == connection.config.id && selection.sessionId == session.id && view.activeWindow?.id == window.id
+    var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    Box(modifier) {
+        CompositionLocalProvider(LocalBlockProgress provides progress) {
+            WindowRow(
+                title = title,
+                subtitle = windowSubtitle(window, statuses, folders),
+                selected = selected,
+                tile = { WindowTile(window, statuses, programs, attention) },
+                onLongClick = { menu = true },
+                onClick = {
+                    app.select(Selection(connection.config.id, session.id))
+                    connection.focusWindow(session.id, window.id)
+                    app.recordRecent(connection.config.id, session.id, title)
+                    onOpened()
+                },
+            )
         }
-        RoundButton(
-            Icons.Rounded.ExpandLess,
-            if (collapsed) "Expand" else "Collapse",
-            size = 30.dp, filled = false, tint = muted,
-            iconRotation = if (collapsed) 180f else 0f,
-        ) {
-            app.updateSettings {
-                it.copy(collapsedSessions = if (collapsed) it.collapsedSessions - session.id else it.collapsedSessions + session.id)
-            }
+        DropdownMenu(menu, onDismissRequest = { menu = false }, offset = DpOffset(56.dp, 0.dp)) {
+            DropdownMenuItem(
+                text = { Text("Rename") },
+                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                onClick = {
+                    menu = false
+                    renaming = true
+                },
+            )
+            // Undoable: the snackbar that follows brings it back.
+            DropdownMenuItem(
+                text = { Text("Close window", color = scheme.error) },
+                leadingIcon = { Icon(Icons.Rounded.Close, null, tint = scheme.error) },
+                onClick = {
+                    menu = false
+                    haptics.reject()
+                    connection.closeWindow(session.id, window.id, onMessage)
+                },
+            )
         }
     }
-    AnimatedVisibility(
-        !collapsed,
-        enter = expandVertically(motion()) + fadeIn(motion(MOTION_SHORT)),
-        exit = shrinkVertically(motion()) + fadeOut(motion(MOTION_SHORT)),
-    ) {
-        Column(Modifier.animateContentSize(motion())) {
-            view?.windows?.forEach { window ->
-                val title = window.displayTitle(titles)
-                if (query.isNotBlank() && !title.contains(query, true) && !session.label.contains(query, true)) return@forEach
-                val selected = selection?.serverId == connection.config.id && selection.sessionId == session.id && view.activeWindow?.id == window.id
-                key(window.id) {
-                    WindowRow(
-                        title = title,
-                        subtitle = windowSubtitle(window, statuses, folders),
-                        selected = selected,
-                        tile = { WindowTile(window, statuses, programs, attention) },
-                        onClick = {
-                            app.select(Selection(connection.config.id, session.id))
-                            connection.focusWindow(session.id, window.id)
-                            app.recordRecent(connection.config.id, session.id, title)
-                            onOpened()
-                        },
-                    )
-                }
-            }
-            val detached by connection.detached.collectAsStateWithLifecycle()
-            val loose = detached[session.id].orEmpty()
-            if (loose.isNotEmpty() && (query.isBlank() || session.label.contains(query, true))) {
-                WindowRow(
-                    title = if (loose.size == 1) "1 detached pane" else "${loose.size} detached panes",
-                    subtitle = "Running outside any window",
-                    selected = false,
-                    tile = {
-                        Icon(Icons.Rounded.LinkOff, null, Modifier.size(22.dp), tint = muted)
-                    },
-                    onClick = {
-                        app.select(Selection(connection.config.id, session.id))
-                        app.showDetached(session.id)
-                        onOpened()
-                    },
-                )
-            }
+    if (renaming) {
+        RenameDialog("Rename window", window.label.ifBlank { title }, onDismiss = { renaming = false }) {
+            renaming = false
+            connection.renameWindow(session.id, window.id, it, onMessage)
         }
     }
 }
@@ -699,12 +878,13 @@ private fun WindowRow(
     selected: Boolean,
     modifier: Modifier = Modifier,
     tile: @Composable () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val background by animateColorAsState(
         if (selected) scheme.surfaceContainerHigh else scheme.background.copy(alpha = 0f),
-        motion(),
+        Motion.effects(),
         label = "row",
     )
     Row(
@@ -713,7 +893,8 @@ private fun WindowRow(
             .padding(horizontal = 8.dp, vertical = 1.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(background)
-            .clickable(onClick = onClick)
+            .combinedClickable(onLongClick = onLongClick, onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -722,8 +903,8 @@ private fun WindowRow(
             Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             AnimatedVisibility(
                 subtitle != null,
-                enter = expandVertically(motion()) + fadeIn(motion(MOTION_SHORT)),
-                exit = shrinkVertically(motion()) + fadeOut(motion(MOTION_SHORT)),
+                enter = expandVertically(Motion.enter()) + fadeIn(Motion.enter()),
+                exit = shrinkVertically(Motion.exit()) + fadeOut(Motion.exit()),
             ) {
                 Text(subtitle.orEmpty(), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

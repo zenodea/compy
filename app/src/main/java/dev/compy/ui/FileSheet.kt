@@ -8,7 +8,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -66,7 +65,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -124,7 +122,7 @@ private fun typeText(name: String): String = when (val ext = extensionOf(name)) 
 private fun FileSheetView(files: PaneFiles, sheet: FileSheet) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
-    val view = LocalView.current
+    val haptics = LocalHaptics.current
     val file = sheet.file
     val name = file?.name ?: dev.compy.rex.baseName(sheet.ref.path)
     ModalBottomSheet(
@@ -154,7 +152,7 @@ private fun FileSheetView(files: PaneFiles, sheet: FileSheet) {
             Spacer(Modifier.height(16.dp))
             AnimatedContent(
                 targetState = sheet.error ?: sheet.preview,
-                transitionSpec = { fadeIn(motion()) togetherWith fadeOut(motion(MOTION_SHORT)) },
+                transitionSpec = { Motion.fadeThrough() },
                 label = "preview",
             ) { shown ->
                 when (shown) {
@@ -176,11 +174,11 @@ private fun FileSheetView(files: PaneFiles, sheet: FileSheet) {
                 }
             }
             val transfer = files.transfer?.takeIf { it.sheet === sheet }
-            AnimatedVisibility(transfer != null, enter = expandVertically(motion()) + fadeIn(), exit = shrinkVertically(motion()) + fadeOut()) {
+            AnimatedVisibility(transfer != null, enter = expandVertically(Motion.spatial()) + fadeIn(Motion.enter()), exit = shrinkVertically(Motion.spatial()) + fadeOut(Motion.exit())) {
                 if (transfer != null) TransferRow(context, transfer) { files.cancelTransfer() }
             }
             val notice = sheet.notice
-            AnimatedVisibility(notice != null && transfer == null, enter = expandVertically(motion()) + fadeIn(), exit = shrinkVertically(motion()) + fadeOut()) {
+            AnimatedVisibility(notice != null && transfer == null, enter = expandVertically(Motion.spatial()) + fadeIn(Motion.enter()), exit = shrinkVertically(Motion.spatial()) + fadeOut(Motion.exit())) {
                 Text(
                     notice.orEmpty(),
                     Modifier.fillMaxWidth().padding(top = 12.dp).clip(RoundedCornerShape(12.dp))
@@ -199,9 +197,12 @@ private fun FileSheetView(files: PaneFiles, sheet: FileSheet) {
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            ActionRow(Icons.Rounded.ContentCopy, "Copy path") { files.copyPath(sheet) }
+            ActionRow(Icons.Rounded.ContentCopy, "Copy path") {
+                haptics.confirm()
+                files.copyPath(sheet)
+            }
             ActionRow(Icons.Rounded.Keyboard, "Type path into the terminal") {
-                view.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+                haptics.confirm()
                 files.insertPath(sheet.blockId, sheet.path)
                 files.closeSheet()
                 files.browser = null
@@ -358,7 +359,8 @@ internal fun ActionRow(icon: ImageVector, label: String, onClick: () -> Unit) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 12.dp),
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -1,6 +1,5 @@
 package dev.compy.ui
 
-import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -24,11 +23,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.compy.term.TapTarget
@@ -55,17 +62,29 @@ internal fun quickLookTitle(target: TapTarget): String = when (target.kind) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun QuickLookSheet(controller: WorkspaceController, list: QuickLookList) {
-    val view = LocalView.current
+    val haptics = LocalHaptics.current
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    // The row just copied, which says so for a moment.
+    var copied by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(copied) {
+        if (copied != null) {
+            delay(1_500)
+            copied = null
+        }
+    }
     fun close() {
         controller.quickLook = null
     }
-    ModalBottomSheet(onDismissRequest = ::close) {
+    ModalBottomSheet(
+        onDismissRequest = ::close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
         Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
-            Text("Quick look", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleMedium)
+            Text("Quick look", Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.titleMedium)
             Text(
                 "Links and files on this pane's screen. Hold one to copy it.",
-                Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 8.dp),
+                Modifier.padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 8.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = muted,
             )
@@ -84,9 +103,11 @@ fun QuickLookSheet(controller: WorkspaceController, list: QuickLookList) {
                                         TapTarget.Kind.Path -> controller.openPath(list.blockId, target.opens)
                                     }
                                 },
+                                onLongClickLabel = "Copy",
                                 onLongClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    haptics.confirm()
                                     controller.copy(written)
+                                    copied = written
                                 },
                             )
                             .padding(horizontal = 20.dp, vertical = 8.dp),
@@ -109,13 +130,22 @@ fun QuickLookSheet(controller: WorkspaceController, list: QuickLookList) {
                         }
                         Column(Modifier.padding(start = 16.dp).weight(1f)) {
                             Text(quickLookTitle(target), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                if (target.kind == TapTarget.Kind.Link) target.target else written,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = muted,
-                                maxLines = 2,
-                                overflow = TextOverflow.MiddleEllipsis,
-                            )
+                            AnimatedContent(copied == written, transitionSpec = { Motion.fadeThrough() }, label = "copied") { done ->
+                                if (done) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Text("Copied", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                } else {
+                                    Text(
+                                        if (target.kind == TapTarget.Kind.Link) target.target else written,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = muted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.MiddleEllipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

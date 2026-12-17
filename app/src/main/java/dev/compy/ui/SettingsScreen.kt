@@ -4,18 +4,15 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,6 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -68,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -96,27 +95,34 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SettingsScreen(app: AppState, onBack: () -> Unit) {
     var keyBarEditor by remember { mutableStateOf(false) }
-    BackHandler { if (keyBarEditor) keyBarEditor = false else onBack() }
+    val slide = with(LocalDensity.current) { 30.dp.roundToPx() }
     AnimatedContent(
         keyBarEditor,
-        transitionSpec = {
-            val direction = if (targetState) 1 else -1
-            (slideInHorizontally(motion()) { direction * it / 4 } + fadeIn(motion(MOTION_SHORT))) togetherWith
-                (slideOutHorizontally(motion()) { -direction * it / 8 } + fadeOut(motion(MOTION_SHORT)))
-        },
+        transitionSpec = { Motion.sharedAxisX(forward = targetState, slidePx = slide) },
         label = "settings",
     ) { editing ->
+        // Each page follows the back gesture on its own: the key bar's back to settings, settings' out.
         if (editing) {
-            KeyBarEditor(app, onBack = { keyBarEditor = false })
+            PredictiveBackSurface(onBack = { keyBarEditor = false }) {
+                KeyBarEditor(app, onBack = { keyBarEditor = false })
+            }
         } else {
-            SettingsList(app, onBack, onEditKeyBar = { keyBarEditor = true })
+            PredictiveBackSurface(onBack = onBack) {
+                SettingsList(app, onBack, onEditKeyBar = { keyBarEditor = true })
+            }
         }
     }
 }
 
+/** The page's title. Once the page is scrolled it takes on a color of its own, so what passes under it reads as passing under. */
 @Composable
-private fun Header(title: String, onBack: () -> Unit) {
-    Row(Modifier.statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun Header(title: String, onBack: () -> Unit, scrolled: Boolean = false) {
+    val scheme = MaterialTheme.colorScheme
+    val fill by animateColorAsState(if (scrolled) scheme.surfaceContainer else scheme.background, Motion.effects(), label = "header")
+    Row(
+        Modifier.fillMaxWidth().background(fill).statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", filled = false, onClick = onBack)
         Text(title, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleLarge)
     }
@@ -164,8 +170,19 @@ private fun SliderRow(
 ) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
         var shown by remember(value) { mutableFloatStateOf(value) }
+        val haptics = LocalHaptics.current
         Text("$title: ${format(shown)}", style = MaterialTheme.typography.bodyLarge)
-        Slider(shown, onValueChange = { shown = it }, onValueChangeFinished = { onChange(shown) }, valueRange = range, steps = steps)
+        Slider(
+            shown,
+            onValueChange = {
+                // A tick for each step the thumb lands on.
+                if (it != shown) haptics.tick()
+                shown = it
+            },
+            onValueChangeFinished = { onChange(shown) },
+            valueRange = range,
+            steps = steps,
+        )
     }
 }
 
@@ -288,8 +305,9 @@ private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> 
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Header("Settings", onBack)
-        LazyColumn(Modifier.weight(1f).navigationBarsPadding(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        val list = rememberLazyListState()
+        Header("Settings", onBack, scrolled = list.canScrollBackward)
+        LazyColumn(Modifier.weight(1f).navigationBarsPadding(), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 Group("Appearance") {
                     Segments(listOf("host" to "Match terminal", "wallpaper" to "Wallpaper"), settings.appColors) { v -> update { it.copy(appColors = v) } }
@@ -348,12 +366,8 @@ private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> 
                         // times a second, and the thumb trailed the finger while it waited.
                         var size by remember(settings.fontSizeSp) { mutableFloatStateOf(settings.fontSizeSp) }
                         Text("Font size: ${"%.1f".format(size)}", style = MaterialTheme.typography.bodyLarge)
-                        Slider(
-                            size,
-                            onValueChange = { size = it },
-                            onValueChangeFinished = { update { it.copy(fontSizeSp = size) } },
-                            valueRange = TerminalView.MIN_FONT..TerminalView.MAX_FONT,
-                        )
+                        FontSizeSlider(size, onChange = { size = it }, onDone = { update { it.copy(fontSizeSp = size) } })
+                        FontSizePreview(app, size)
                         Text("For every pane. Pinching a pane sizes that pane alone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Row2("Font", if (settings.customFontPath == null) "JetBrains Mono Nerd Font" else "Imported font") {

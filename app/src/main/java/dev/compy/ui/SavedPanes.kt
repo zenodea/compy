@@ -5,7 +5,10 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.text.format.DateUtils
 import android.text.format.Formatter
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -34,6 +38,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -67,7 +77,10 @@ import dev.compy.term.GhosttyTerminal
 import dev.compy.term.TerminalView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The panes kept on the phone to read without a connection. An agent's pane is kept as its
@@ -79,88 +92,123 @@ fun SavedPanes(app: AppState, onBack: () -> Unit) {
     val saved by app.saved.list.collectAsState()
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     val open = saved.firstOrNull { it.id == openId }
-    if (open != null) {
-        SavedViewer(app, open, onBack = { openId = null })
-        return
+    val slide = with(LocalDensity.current) { 30.dp.roundToPx() }
+    AnimatedContent(
+        open,
+        contentKey = { it?.id },
+        transitionSpec = { Motion.sharedAxisX(forward = targetState != null, slidePx = slide) },
+        label = "saved",
+    ) { shown ->
+        if (shown != null) {
+            SavedViewer(app, shown, onBack = { openId = null })
+        } else {
+            SavedList(app, saved, onOpen = { openId = it }, onBack = onBack)
+        }
     }
+}
+
+/** Saved panes on their way out: hidden at once, and deleted once their Undo has gone. */
+private val deleting = MutableStateFlow<Set<String>>(emptySet())
+
+/** How long a deleted saved pane can still be brought back. */
+private const val UNDO_DELETE_MS = 6_000L
+
+@Composable
+private fun SavedList(app: AppState, all: List<SavedPane>, onOpen: (String) -> Unit, onBack: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
-    var deleting by remember { mutableStateOf<SavedPane?>(null) }
+    val haptics = LocalHaptics.current
+    val hidden by deleting.collectAsState()
+    val saved = all.filter { it.id !in hidden }
     var deletingAll by remember { mutableStateOf(false) }
-    BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize().background(scheme.background).statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", filled = false, onClick = onBack)
-            Text("Saved panes", Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.titleLarge)
-            if (saved.isNotEmpty()) {
-                RoundButton(Icons.Rounded.DeleteSweep, "Delete all saved panes", filled = false, tint = scheme.onSurfaceVariant) { deletingAll = true }
+    val snackbars = remember { SnackbarHostState() }
+    // The data is on this phone, so a delete can wait a few seconds for an Undo instead of asking first.
+    val delete: (SavedPane) -> Unit = { pane ->
+        haptics.reject()
+        deleting.update { it + pane.id }
+        // On the app's scope, so leaving this screen still finishes the delete.
+        app.scope.launch {
+            snackbars.currentSnackbarData?.dismiss()
+            val result = withTimeoutOrNull(UNDO_DELETE_MS) {
+                snackbars.showSnackbar("Deleted \"${pane.title}\"", actionLabel = "Undo", duration = SnackbarDuration.Indefinite)
             }
-        }
-        Text(
-            // Said plainly, so it is no surprise when an old one goes.
-            "Kept on this phone to read offline. Compy keeps the newest ${SavedPaneStore.MAX_COUNT}, up to " +
-                "${Formatter.formatShortFileSize(context, SavedPaneStore.MAX_BYTES)}, and drops the oldest to make room. " +
-                "Using ${Formatter.formatShortFileSize(context, saved.sumOf { it.bytes })}.",
-            Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = scheme.onSurfaceVariant,
-        )
-        if (saved.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    "Nothing saved yet. Open a pane, then choose \"Save this pane to read offline\" in the command menu.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurfaceVariant,
-                )
+            if (result == SnackbarResult.ActionPerformed) {
+                haptics.confirm()
+            } else {
+                withContext(Dispatchers.IO) { app.saved.delete(pane.id) }
             }
-        }
-        LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(saved, key = { it.id }) { pane ->
-                Row(
-                    Modifier
-                        .animateItem()
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(scheme.surfaceContainer)
-                        .clickable { openId = pane.id }
-                        .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        if (pane.kind == SavedPane.CHAT) Icons.Rounded.ChatBubbleOutline else Icons.Rounded.Terminal,
-                        if (pane.kind == SavedPane.CHAT) "Conversation" else "Terminal",
-                        Modifier.size(22.dp),
-                        tint = scheme.primary,
-                    )
-                    Column(Modifier.padding(start = 14.dp).weight(1f)) {
-                        Text(pane.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (pane.where.isNotEmpty()) {
-                            Text(pane.where, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                        }
-                        Text(
-                            "${savedWhen(context, pane.savedAt)} · ${Formatter.formatShortFileSize(context, pane.bytes)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                    RoundButton(Icons.Rounded.DeleteOutline, "Delete", size = 40.dp, filled = false, tint = scheme.onSurfaceVariant) { deleting = pane }
-                }
-            }
+            deleting.update { it - pane.id }
         }
     }
-    deleting?.let { pane ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete this saved pane?") },
-            text = { Text("\"${pane.title}\" is removed from this phone. The pane on the server isn't touched.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleting = null
-                    app.scope.launch(Dispatchers.IO) { app.saved.delete(pane.id) }
-                }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
-        )
+    PredictiveBackSurface(onBack = onBack) {
+        Box(Modifier.fillMaxSize().background(scheme.background)) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", filled = false, onClick = onBack)
+                    Text("Saved panes", Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.titleLarge)
+                    AnimatedVisibility(saved.isNotEmpty(), enter = fadeIn(Motion.enter()), exit = fadeOut(Motion.exit())) {
+                        RoundButton(Icons.Rounded.DeleteSweep, "Delete all saved panes", filled = false, tint = scheme.onSurfaceVariant) { deletingAll = true }
+                    }
+                }
+                Text(
+                    // Said plainly, so it is no surprise when an old one goes.
+                    "Kept on this phone to read offline. Compy keeps the newest ${SavedPaneStore.MAX_COUNT}, up to " +
+                        "${Formatter.formatShortFileSize(context, SavedPaneStore.MAX_BYTES)}, and drops the oldest to make room. " +
+                        "Using ${Formatter.formatShortFileSize(context, saved.sumOf { it.bytes })}.",
+                    Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Box(Modifier.weight(1f)) {
+                    LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(saved, key = { it.id }) { pane ->
+                            Row(
+                                Modifier
+                                    .animateItem(fadeInSpec = Motion.enter(), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit())
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(scheme.surfaceContainer)
+                                    .clickable { onOpen(pane.id) }
+                                    .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    if (pane.kind == SavedPane.CHAT) Icons.Rounded.ChatBubbleOutline else Icons.Rounded.Terminal,
+                                    if (pane.kind == SavedPane.CHAT) "Conversation" else "Terminal",
+                                    Modifier.size(22.dp),
+                                    tint = scheme.primary,
+                                )
+                                Column(Modifier.padding(start = 14.dp).weight(1f)) {
+                                    Text(pane.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (pane.where.isNotEmpty()) {
+                                        Text(pane.where, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                                    }
+                                    Text(
+                                        "${savedWhen(context, pane.savedAt)} · ${Formatter.formatShortFileSize(context, pane.bytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.onSurfaceVariant,
+                                    )
+                                }
+                                RoundButton(Icons.Rounded.DeleteOutline, "Delete", size = 48.dp, filled = false, tint = scheme.onSurfaceVariant) { delete(pane) }
+                            }
+                        }
+                    }
+                    // Faded in as the last row leaves, rather than cut in.
+                    androidx.compose.animation.AnimatedVisibility(
+                        saved.isEmpty(),
+                        enter = fadeIn(Motion.enter(delay = Motion.QUICK)),
+                        exit = fadeOut(Motion.exit()),
+                    ) {
+                        EmptyState(
+                            Icons.Rounded.BookmarkBorder,
+                            "Nothing saved yet",
+                            "Save a pane to read it here without a connection: tap the bookmark at the top of a pane, or choose \"Save this pane to read offline\" in commands.",
+                        )
+                    }
+                }
+            }
+            SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { Snackbar(it) }
+        }
     }
     if (deletingAll) {
         AlertDialog(
@@ -170,6 +218,7 @@ fun SavedPanes(app: AppState, onBack: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     deletingAll = false
+                    haptics.reject()
                     app.scope.launch(Dispatchers.IO) { app.saved.deleteAll() }
                 }) { Text("Delete all") }
             },
@@ -209,40 +258,41 @@ private fun SavedViewer(app: AppState, pane: SavedPane, onBack: () -> Unit) {
         val shown = content
         onDispose { if (shown is SavedContent.Terminal) shown.terminal.close() }
     }
-    BackHandler(enabled = !searching, onBack = onBack)
-    Column(Modifier.fillMaxSize().background(scheme.background).statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", filled = false, onClick = onBack)
-            Column(Modifier.padding(start = 8.dp).weight(1f)) {
-                Text(pane.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    "Saved ${savedWhen(LocalContext.current, pane.savedAt)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+    PredictiveBackSurface(onBack = onBack, enabled = !searching) {
+        Column(Modifier.fillMaxSize().background(scheme.background).statusBarsPadding().navigationBarsPadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", filled = false, onClick = onBack)
+                Column(Modifier.padding(start = 8.dp).weight(1f)) {
+                    Text(pane.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "Saved ${savedWhen(LocalContext.current, pane.savedAt)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+                if (content is SavedContent.Chat || content is SavedContent.Terminal) {
+                    RoundButton(Icons.Rounded.Search, "Search", filled = false, tint = if (searching) scheme.primary else scheme.onSurfaceVariant) { searching = !searching }
+                }
             }
-            if (content is SavedContent.Chat || content is SavedContent.Terminal) {
-                RoundButton(Icons.Rounded.Search, "Search", filled = false, tint = if (searching) scheme.primary else scheme.onSurfaceVariant) { searching = !searching }
+            when (val shown = content) {
+                SavedContent.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
+                SavedContent.Unreadable -> Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Text("This saved pane can't be read any more.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                }
+                is SavedContent.Chat -> ChatBody(
+                    entries = shown.entries,
+                    feed = null,
+                    hasOlder = false,
+                    loadingOlder = false,
+                    onOpenImage = {},
+                    searching = searching,
+                    onCloseSearch = { searching = false },
+                    modifier = Modifier.fillMaxSize().background(scheme.surface),
+                    topPadding = 10.dp,
+                ) {}
+                is SavedContent.Terminal -> SavedTerminalView(app, shown.terminal, searching, onCloseSearch = { searching = false })
             }
-        }
-        when (val shown = content) {
-            SavedContent.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
-            SavedContent.Unreadable -> Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text("This saved pane can't be read any more.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-            }
-            is SavedContent.Chat -> ChatBody(
-                entries = shown.entries,
-                feed = null,
-                hasOlder = false,
-                loadingOlder = false,
-                onOpenImage = {},
-                searching = searching,
-                onCloseSearch = { searching = false },
-                modifier = Modifier.fillMaxSize().background(scheme.surface),
-                topPadding = 10.dp,
-            ) {}
-            is SavedContent.Terminal -> SavedTerminalView(app, shown.terminal, searching, onCloseSearch = { searching = false })
         }
     }
 }

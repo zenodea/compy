@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.key
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import dev.compy.system.batteryExemptionIntent
 import dev.compy.system.isIgnoringBatteryOptimizations
 import androidx.compose.animation.core.Animatable
@@ -20,11 +21,6 @@ import kotlinx.coroutines.CancellationException
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -147,14 +143,13 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
     val snackbarLift = remember { SnackbarLift() }
     CompositionLocalProvider(LocalHaptics provides rememberHaptics(settings.haptics), LocalSnackbarLift provides snackbarLift) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            val slide = with(LocalDensity.current) { 30.dp.roundToPx() }
             AnimatedContent(
                 current,
                 transitionSpec = {
-                    // Going deeper slides in from the right, and going back reverses it.
-                    val forward = targetState.ordinal > initialState.ordinal
-                    val direction = if (forward) 1 else -1
-                    (slideInHorizontally(motion()) { direction * it / 4 } + fadeIn(motion(MOTION_SHORT))) togetherWith
-                        (slideOutHorizontally(motion()) { -direction * it / 8 } + fadeOut(motion(MOTION_SHORT)))
+                    // Going deeper slides in from the right, and going back reverses it. The old
+                    // screen is gone before the new one shows, so the two never mix.
+                    Motion.sharedAxisX(forward = targetState.ordinal > initialState.ordinal, slidePx = slide)
                 },
                 label = "screen",
             ) { shown ->
@@ -218,8 +213,22 @@ private fun MainLayout(
     if (connection != null && sessionId != null) {
         val sessions by connection.sessions.collectAsStateWithLifecycle()
         val state by connection.state.collectAsStateWithLifecycle()
+        // Its name is kept, to say which one went once it's no longer listed.
+        val label = remember(connection, sessionId) { arrayOfNulls<String>(1) }
+        sessions.firstOrNull { it.id == sessionId }?.let { label[0] = it.label }
+        // Closed here, its Undo snackbar already says so.
+        var closedHereAt by remember(connection, sessionId) { mutableStateOf(0L) }
+        LaunchedEffect(connection, sessionId) {
+            connection.undo.closed.collect { if (it.sessionId == sessionId) closedHereAt = android.os.SystemClock.elapsedRealtime() }
+        }
         LaunchedEffect(sessions, state, sessionId) {
-            if (state == dev.compy.rex.ConnectionState.Connected && sessions.none { it.id == sessionId }) app.select(null)
+            if (state == dev.compy.rex.ConnectionState.Connected && sessions.none { it.id == sessionId }) {
+                // Otherwise the list just appears, with nothing to say why the session went.
+                if (android.os.SystemClock.elapsedRealtime() - closedHereAt > 10_000) {
+                    onMessage(label[0]?.let { "Session “$it” has ended" } ?: "This session has ended")
+                }
+                app.select(null)
+            }
         }
     }
 
@@ -244,10 +253,11 @@ private fun MainLayout(
                 shownSession = sessionId
             }
             // 1 shows the workspace and 0 the session list. The back gesture drives it directly.
+            // Tweens, not springs: a spring past 0 or 1 would drop the list or the workspace for a frame.
             val position = remember { Animatable(if (inWorkspace) 1f else 0f) }
             var gesturing by remember { mutableStateOf(false) }
             LaunchedEffect(inWorkspace) {
-                if (!gesturing) position.animateTo(if (inWorkspace) 1f else 0f, motion(MOTION_LONG))
+                if (!gesturing) position.animateTo(if (inWorkspace) 1f else 0f, Motion.enter(Motion.LONG))
             }
             PredictiveBackHandler(enabled = inWorkspace) { progress ->
                 gesturing = true
@@ -260,7 +270,7 @@ private fun MainLayout(
                     onShowList(true)
                 } catch (e: CancellationException) {
                     gesturing = false
-                    if (!committed) alertScope.launch { position.animateTo(1f, motion(MOTION_MEDIUM)) }
+                    if (!committed) alertScope.launch { position.animateTo(1f, Motion.move()) }
                     throw e
                 }
             }
@@ -309,7 +319,7 @@ private fun MainLayout(
             // One value drives both sides, so the sidebar's edge and the workspace stay locked
             // together. It's read only while placing them, so nothing recomposes as it moves.
             val open = remember { Animatable(if (sidebarOpen) 1f else 0f) }
-            LaunchedEffect(sidebarOpen) { open.animateTo(if (sidebarOpen) 1f else 0f, motion(MOTION_LONG)) }
+            LaunchedEffect(sidebarOpen) { open.animateTo(if (sidebarOpen) 1f else 0f, Motion.enter(Motion.LONG)) }
             val sidebarShown by remember { derivedStateOf { open.value > 0f } }
             Box(Modifier.fillMaxSize()) {
                 if (sidebarShown) {
@@ -353,7 +363,7 @@ private fun MainLayout(
                             )
                         }
                     } else {
-                        EmptyWorkspace()
+                        EmptyWorkspace(app, onShowSidebar = { onSidebarOpen(true) }, sidebarOpen = sidebarOpen, onMessage = onMessage)
                     }
                 }
             }
@@ -361,18 +371,44 @@ private fun MainLayout(
     }
 }
 
+/** Beside the session list on a wide screen, before a window is chosen. */
 @Composable
-private fun EmptyWorkspace() {
-    Column(
-        Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(Icons.Rounded.Terminal, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(
-            "Choose a window to open it here",
-            Modifier.padding(top = 12.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun EmptyWorkspace(app: AppState, onShowSidebar: () -> Unit, sidebarOpen: Boolean, onMessage: (String) -> Unit) {
+    val connections by app.connections.collectAsStateWithLifecycle()
+    val states = connections.values.map { it to it.state.collectAsStateWithLifecycle().value }
+    val connected = states.firstOrNull { it.second == dev.compy.rex.ConnectionState.Connected }?.first
+    val scope = rememberCoroutineScope()
+    when {
+        // The list is hidden, so the way back to it is the next step.
+        !sidebarOpen -> EmptyState(
+            Icons.Rounded.Terminal,
+            "No window open",
+            "Your sessions are in the list, hidden for now.",
+            action = "Show sessions",
+            onAction = onShowSidebar,
+        )
+        connected == null -> EmptyState(
+            Icons.Rounded.Terminal,
+            "No window open",
+            "Choose a window in the list once a server is connected.",
+        )
+        else -> EmptyState(
+            Icons.Rounded.Terminal,
+            "No window open",
+            "Choose a window in the list, or start a session to open one here.",
+            action = "New session",
+            onAction = {
+                scope.launch {
+                    try {
+                        val id = connected.createSession(null) ?: return@launch
+                        app.select(dev.compy.Selection(connected.config.id, id))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        onMessage(e.message ?: "Couldn't start a session")
+                    }
+                }
+            },
         )
     }
 }

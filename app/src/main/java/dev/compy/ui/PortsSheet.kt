@@ -23,10 +23,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.SettingsEthernet
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -158,12 +160,22 @@ fun PortsSheet(controller: WorkspaceController, onClose: () -> Unit) {
         }
     }
     var typed by remember { mutableStateOf("") }
+    val haptics = LocalHaptics.current
+    // The forward whose address was just copied, which says so for a moment.
+    var copied by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(copied) {
+        if (copied != null) {
+            delay(1_500)
+            copied = null
+        }
+    }
     val scheme = MaterialTheme.colorScheme
     val muted = scheme.onSurfaceVariant
 
     fun submit() {
         val target = ForwardTarget.parse(typed)
         if (target == null) {
+            haptics.reject()
             controller.showMessage("Type a port, host:port or a link with a port")
             return
         }
@@ -188,7 +200,7 @@ fun PortsSheet(controller: WorkspaceController, onClose: () -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .height(44.dp)
+                    .height(48.dp)
                     .clip(CircleShape)
                     .background(scheme.surfaceContainerHighest)
                     .padding(start = 18.dp, end = 4.dp),
@@ -208,20 +220,26 @@ fun PortsSheet(controller: WorkspaceController, onClose: () -> Unit) {
                 }
                 TextButton(enabled = typed.isNotBlank(), onClick = ::submit) { Text("Forward") }
             }
-            LazyColumn(Modifier.heightIn(max = 520.dp), contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp)) {
+            // Gives up height to the keyboard rather than going under it.
+            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 520.dp), contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp)) {
                 if (here.isNotEmpty()) {
-                    item(key = "forwarded") { Section("Forwarded", Modifier.animateItem()) }
+                    item(key = "forwarded") { Section("Forwarded", Modifier.animateItem(fadeInSpec = Motion.enter(Motion.BRISK), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit(Motion.QUICK))) }
                     items(here, key = { "f-" + it.id }) { forward ->
                         ForwardRow(
                             forward,
-                            Modifier.animateItem(),
+                            Modifier.animateItem(fadeInSpec = Motion.enter(Motion.BRISK), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit(Motion.QUICK)),
+                            copied = copied == forward.id,
                             onOpen = { controller.forwardAndOpen(context, forward.target) },
-                            onCopy = { controller.copy("http://${forward.localAddress}") },
+                            onCopy = {
+                                haptics.confirm()
+                                controller.copy("http://${forward.localAddress}")
+                                copied = forward.id
+                            },
                             onStop = { connection.forwards.stop(forward.id) },
                         )
                     }
                 }
-                item(key = "listening") { Section("Listening in this session", Modifier.animateItem()) }
+                item(key = "listening") { Section("Listening in this session", Modifier.animateItem(fadeInSpec = Motion.enter(Motion.BRISK), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit(Motion.QUICK))) }
                 val reply = listening
                 val note = when {
                     terminals.isEmpty() -> "No terminals here to look in."
@@ -239,13 +257,18 @@ fun PortsSheet(controller: WorkspaceController, onClose: () -> Unit) {
                             title = ":${port.port}",
                             detail = listOfNotNull(port.program, port.addresses.joinToString(", ")).joinToString(" · "),
                             forwarded = forward != null,
-                            modifier = Modifier.animateItem(),
+                            modifier = Modifier.animateItem(fadeInSpec = Motion.enter(Motion.BRISK), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit(Motion.QUICK)),
                         ) { controller.forwardAndOpen(context, port.target) }
                     }
                 }
                 note?.let {
                     item(key = "note") {
-                        Text(it, Modifier.animateItem().padding(horizontal = 24.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = muted)
+                        Row(Modifier.animateItem(fadeInSpec = Motion.enter(Motion.BRISK), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit(Motion.QUICK)).padding(horizontal = 24.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (reply == null && failure == null && terminals.isNotEmpty()) {
+                                CircularProgressIndicator(Modifier.padding(end = 10.dp).size(14.dp), strokeWidth = 2.dp)
+                            }
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = muted)
+                        }
                     }
                 }
             }
@@ -272,7 +295,8 @@ private fun PortRow(title: String, detail: String, forwarded: Boolean, modifier:
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, Modifier.padding(end = 14.dp), style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Monospace)
@@ -287,7 +311,7 @@ private fun PortRow(title: String, detail: String, forwarded: Boolean, modifier:
 }
 
 @Composable
-private fun ForwardRow(forward: ForwardInfo, modifier: Modifier = Modifier, onOpen: () -> Unit, onCopy: () -> Unit, onStop: () -> Unit) {
+private fun ForwardRow(forward: ForwardInfo, modifier: Modifier = Modifier, copied: Boolean, onOpen: () -> Unit, onCopy: () -> Unit, onStop: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val state = when (val s = forward.state) {
         ForwardState.Starting -> "Starting…"
@@ -304,7 +328,8 @@ private fun ForwardRow(forward: ForwardInfo, modifier: Modifier = Modifier, onOp
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onOpen)
-            .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            .heightIn(min = 56.dp)
+            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -312,16 +337,16 @@ private fun ForwardRow(forward: ForwardInfo, modifier: Modifier = Modifier, onOp
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
             Text(forward.remoteAddress, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                listOfNotNull("on ${forward.localAddress}", state).joinToString(" · "),
+                if (copied) "Copied" else listOfNotNull("on ${forward.localAddress}", state).joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
+                color = if (copied) scheme.primary else scheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        RoundButton(Icons.Rounded.OpenInBrowser, "Open in browser", size = 36.dp, filled = false, tint = scheme.onSurfaceVariant, onClick = onOpen)
-        RoundButton(Icons.Rounded.ContentCopy, "Copy address", size = 36.dp, filled = false, tint = scheme.onSurfaceVariant, onClick = onCopy)
-        RoundButton(Icons.Rounded.Close, "Stop forwarding", size = 36.dp, filled = false, tint = scheme.onSurfaceVariant, onClick = onStop)
+        RoundButton(Icons.Rounded.OpenInBrowser, "Open in browser", size = 44.dp, filled = false, tint = scheme.onSurfaceVariant, onClick = onOpen)
+        RoundButton(if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy, if (copied) "Copied" else "Copy address", size = 44.dp, filled = false, tint = if (copied) scheme.primary else scheme.onSurfaceVariant, onClick = onCopy)
+        RoundButton(Icons.Rounded.Close, "Stop forwarding", size = 44.dp, filled = false, tint = scheme.onSurfaceVariant, onClick = onStop)
     }
 }
 

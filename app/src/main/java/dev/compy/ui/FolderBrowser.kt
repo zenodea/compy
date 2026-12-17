@@ -1,6 +1,5 @@
 package dev.compy.ui
 
-import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,7 +28,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOff
+import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Search
@@ -50,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,7 +74,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun FolderBrowser(files: PaneFiles, request: BrowseRequest) {
     val scheme = MaterialTheme.colorScheme
-    val view = LocalView.current
+    val haptics = LocalHaptics.current
     val wantFiles = request.mode != BrowseMode.GoTo
     var path by remember(request) { mutableStateOf(request.start) }
     var listing by remember(request) { mutableStateOf<RemoteListing?>(null) }
@@ -116,7 +118,7 @@ internal fun FolderBrowser(files: PaneFiles, request: BrowseRequest) {
         when {
             !entry.isFile -> path = full
             request.mode == BrowseMode.Insert -> {
-                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                haptics.confirm()
                 files.insertPath(request.blockId, full)
                 close()
             }
@@ -140,11 +142,11 @@ internal fun FolderBrowser(files: PaneFiles, request: BrowseRequest) {
                 style = MaterialTheme.typography.titleMedium,
             )
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val here = listing
-                RoundButton(Icons.Rounded.ArrowUpward, "Up one folder", size = 36.dp) {
+                RoundButton(Icons.Rounded.ArrowUpward, "Up one folder", size = 48.dp, filled = false) {
                     here?.path?.let(::parentPath)?.let { path = it }
                 }
                 Text(
@@ -157,17 +159,18 @@ internal fun FolderBrowser(files: PaneFiles, request: BrowseRequest) {
                     maxLines = 1,
                     overflow = TextOverflow.StartEllipsis,
                 )
-                RoundButton(Icons.Rounded.Home, "Home folder", size = 36.dp) { path = here?.home ?: "~" }
+                RoundButton(Icons.Rounded.Home, "Home folder", size = 48.dp, filled = false) { path = here?.home ?: "~" }
             }
             FilterField(filter) { filter = it }
-            Box(Modifier.fillMaxWidth().height(400.dp)) {
+            // Gives up height to the keyboard, so the button under it stays on the sheet.
+            Box(Modifier.fillMaxWidth().weight(1f, fill = false).height(400.dp)) {
                 AnimatedContent(
                     targetState = listing,
                     transitionSpec = {
                         val deeper = (targetState?.path?.length ?: 0) >= (initialState?.path?.length ?: 0)
                         val shift = if (deeper) 1 else -1
-                        (slideInHorizontally(motion()) { shift * it / 5 } + fadeIn(motion())) togetherWith
-                            (slideOutHorizontally(motion()) { -shift * it / 5 } + fadeOut(motion(MOTION_SHORT)))
+                        (slideInHorizontally(Motion.spatialOffset()) { shift * it / 5 } + fadeIn(Motion.enter())) togetherWith
+                            (slideOutHorizontally(Motion.spatialOffset()) { -shift * it / 5 } + fadeOut(Motion.exit()))
                     },
                     contentKey = { it?.path },
                     label = "folder",
@@ -176,17 +179,24 @@ internal fun FolderBrowser(files: PaneFiles, request: BrowseRequest) {
                     val entries = source?.entries.orEmpty().filter { filter.isBlank() || it.name.contains(filter.trim(), ignoreCase = true) }
                     when {
                         shown == null -> Unit
-                        shown.status != "ok" -> Note(statusText(shown.status))
-                        entries.isEmpty() && !loading -> Note(if (filter.isBlank()) "This folder is empty" else "Nothing here matches")
+                        shown.status != "ok" -> EmptyState(Icons.Rounded.FolderOff, statusText(shown.status))
+                        entries.isEmpty() && !loading ->
+                            if (filter.isBlank()) EmptyState(Icons.Rounded.Folder, "This folder is empty")
+                            else EmptyState(Icons.Rounded.SearchOff, "Nothing here matches")
                         else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
-                            items(entries, key = { it.name }) { entry -> EntryRow(entry) { choose(entry) } }
+                            items(entries, key = { it.name }) { entry -> EntryRow(entry, Modifier.animateItem(fadeInSpec = Motion.enter(Motion.BRISK), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit(Motion.QUICK))) { choose(entry) } }
                             if (source?.truncated == true) {
                                 item(key = "\u0000more") { Note("Not everything here is shown. Type to narrow the list.") }
                             }
                         }
                     }
                 }
-                error?.let { Note(it) }
+                // Over what was shown before, which is no longer where the pane is looking.
+                error?.let {
+                    Box(Modifier.fillMaxSize().background(scheme.surfaceContainer)) {
+                        EmptyState(Icons.Rounded.ErrorOutline, "Couldn't list this folder", it)
+                    }
+                }
                 if (loading) CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), strokeWidth = 2.dp)
             }
             if (request.mode != BrowseMode.Open) {
@@ -194,12 +204,12 @@ internal fun FolderBrowser(files: PaneFiles, request: BrowseRequest) {
                 Button(
                     onClick = {
                         val folder = here?.path ?: return@Button
-                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                        haptics.confirm()
                         if (request.mode == BrowseMode.GoTo) files.goTo(request.blockId, folder) else files.insertPath(request.blockId, folder)
                         close()
                     },
                     enabled = here != null,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).height(48.dp),
                 ) {
                     Text(if (request.mode == BrowseMode.GoTo) "Go to this folder" else "Insert this folder")
                 }
@@ -224,7 +234,7 @@ private fun FilterField(value: String, onChange: (String) -> Unit) {
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .height(42.dp)
+            .height(48.dp)
             .clip(CircleShape)
             .background(scheme.surfaceContainerHighest)
             .padding(start = 14.dp, end = 4.dp),
@@ -242,20 +252,21 @@ private fun FilterField(value: String, onChange: (String) -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (value.isNotEmpty()) RoundButton(Icons.Rounded.Close, "Clear filter", size = 32.dp, filled = false, tint = scheme.onSurfaceVariant) { onChange("") }
+        if (value.isNotEmpty()) RoundButton(Icons.Rounded.Close, "Clear filter", size = 40.dp, filled = false, tint = scheme.onSurfaceVariant) { onChange("") }
     }
 }
 
 @Composable
-private fun EntryRow(entry: RemoteEntry, onClick: () -> Unit) {
+private fun EntryRow(entry: RemoteEntry, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
