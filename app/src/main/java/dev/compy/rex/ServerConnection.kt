@@ -690,6 +690,37 @@ class ServerConnection(
         if (block in _attention.value) _attention.update { it - block }
     }
 
+    /**
+     * Opens a second connection that speaks at least [revision] of the API, for the methods this
+     * one is too old to call. Throws a [RexError] meant for people when the server is older than
+     * that or can't be reached. The caller closes it.
+     */
+    suspend fun openSide(
+        revision: Int,
+        onEvent: (type: String, payload: JsonObject?) -> Unit = { _, _ -> },
+        onClosed: (reason: String) -> Unit = {},
+    ): SideControl {
+        val side = RexControl(
+            http, config.url, clientLabel, clientVersion,
+            onEvent = onEvent,
+            onClosed = { reason, _ -> onClosed(reason) },
+            apiRevision = maxOf(revision, SIDE_API_REVISION),
+        )
+        val welcome = try {
+            side.open(null)
+        } catch (e: RexError) {
+            throw e
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            side.close()
+            throw RexError("timeout", "${_label.value} took too long to answer", 0)
+        }
+        if (welcome.apiRevision < revision) {
+            side.close()
+            throw RexError("not_supported", "${_label.value} runs a Rex too old for this. Update Rex there and restart its server.", 0)
+        }
+        return SideControl(side, welcome.apiRevision, http, config.url)
+    }
+
     private suspend fun ensureAttached(sessionId: String) {
         attachLock.withLock {
             if (sessionId in attached) return
@@ -1304,5 +1335,7 @@ class ServerConnection(
         private const val MAX_IMAGE_BASE64 = 32 * 1024 * 1024
         private const val UPLOAD_FINISH_MS = 60_000L
         private const val UPLOAD_API_REVISION = 11
+        /** What a side connection asks for at least: the newest revision Compy has used methods of. */
+        private const val SIDE_API_REVISION = 20
     }
 }
