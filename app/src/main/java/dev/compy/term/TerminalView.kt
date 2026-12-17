@@ -1114,7 +1114,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     private fun open(target: TapTarget) {
         when (target.kind) {
             TapTarget.Kind.Link -> if (TapTargets.isWeb(target.target)) host?.openUrl(target.target)
-            TapTarget.Kind.Path -> host?.openPath(target.target)
+            TapTarget.Kind.Path -> host?.openPath(target.opens)
         }
     }
 

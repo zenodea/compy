@@ -81,7 +81,7 @@ fun QuickLookSheet(controller: WorkspaceController, list: QuickLookList) {
                                     close()
                                     when (target.kind) {
                                         TapTarget.Kind.Link -> controller.openLink(list.blockId, target.target)
-                                        TapTarget.Kind.Path -> controller.openPath(list.blockId, target.target)
+                                        TapTarget.Kind.Path -> controller.openPath(list.blockId, target.opens)
                                     }
                                 },
                                 onLongClick = {

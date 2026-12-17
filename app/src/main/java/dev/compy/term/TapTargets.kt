@@ -12,10 +12,13 @@ data class TapTarget(
     val segments: List<Segment>,
     /** True when it is drawn as a link: one a program marked, or a web address. Paths in plain text aren't. */
     val marked: Boolean,
-    /** The line a path names, as in `main.zig:42`, for showing; opening goes by the path alone. */
+    /** The line a path names, as in `main.zig:42`. */
     val line: Int? = null,
 ) {
     enum class Kind { Link, Path }
+
+    /** What to open: a path keeps its line, so the file is shown at it. */
+    val opens: String get() = if (kind == Kind.Path && line != null) "$target:$line" else target
 
     fun covers(col: Int, row: Int) = segments.any { it.row == row && col in it.start..it.end }
 }

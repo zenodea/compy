@@ -624,6 +624,7 @@ fun Workspace(
             onMessage = onMessage,
         )
     }
+    PaneFilesSheets(controller.files)
 }
 
 @Composable

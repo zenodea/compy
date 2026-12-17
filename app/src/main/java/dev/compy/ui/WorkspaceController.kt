@@ -380,9 +380,12 @@ class WorkspaceController(
         }.onFailure { showMessage("No app can open that link") }
     }
 
+    /** The file sheet and folder browser for this session's panes. */
+    val files = PaneFiles(this, context)
+
     /** Opens a file or folder on the machine of the pane [blockId], named as the pane wrote it. */
     fun openPath(blockId: String, path: String) {
-        showMessage("Files can't be opened yet")
+        files.open(blockId, path)
     }
 
     private fun applySize(blockId: String) {

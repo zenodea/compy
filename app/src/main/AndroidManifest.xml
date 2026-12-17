@@ -40,7 +40,7 @@
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- Hands a picture of a pane to the app the person shares it with, and nothing else. -->
+        <!-- Hands a picture of a pane, or a file from a pane's machine, to the app the person chose, and nothing else. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

@@ -181,6 +181,10 @@ fun CommandPalette(
         add("Detached panes", "background hidden running list", onDetached)
         add("New window", "tab") { connection.newWindow(session, onMessage) }
         add("All windows", "overview tabs", onOverview)
+        focused?.let { block ->
+            add("Open file…", "browse folder preview download save share files") { controller.files.browse(block, BrowseMode.Open) }
+            add("Insert path…", "type file folder browse") { controller.files.browse(block, BrowseMode.Insert) }
+            add("Go to directory…", "cd change folder browse") { controller.files.browse(block, BrowseMode.GoTo) }        }
     }
     val all = own + keymap?.let { rexCommands(it, controller, onMessage, onClose) }.orEmpty()
     val shown = if (query.isBlank()) {
