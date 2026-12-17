@@ -895,7 +895,7 @@ private fun CompactTopBar(
         ) {
             // Remembered, so it keeps its count while it fades out.
             val hidden = remember(window?.id, zoomed) { (window?.shownBlocks?.size ?: 1) - 1 }
-            ZoomedChip(hidden.coerceAtLeast(1), onShowAll = { zoomed?.let { controller.zoomPane(it, false) } })
+            ZoomedChip(hidden.coerceAtLeast(1), onShowAll = { if (zoomed != null) controller.toggleZoom(window) })
         }
         SaveButton(controller, onOpenSaved, filled = false)
         RoundButton(Icons.Rounded.GridView, "All windows", filled = false, tint = muted, onClick = onOverview)

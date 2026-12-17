@@ -320,10 +320,15 @@ class WorkspaceController(
         balanceMoves(window.tiledLayer?.layout).forEach { connection.resizePane(sessionId, it.horizontal, it.beforeId, it.afterId, it.ratio) }
     }
 
-    /** Starts selecting with the keyboard in a pane, and brings the keyboard up to do it with. */
+    /**
+     * Starts copy mode in a pane. Its bar works it by touch, so the phone's keyboard stays as it
+     * was rather than covering half the text to select from; the key bar's keyboard button brings
+     * it for Vim's keys.
+     */
     fun copyMode(blockId: String) {
         val view = views[blockId]
-        if (view?.enterCopyMode() == true) view.showKeyboard() else showMessage("Couldn't start copy mode just now. Try again.")
+        // Focused all the same, so a keyboard plugged in reaches it.
+        if (view?.enterCopyMode() == true) view.requestFocus() else showMessage("Couldn't start copy mode just now. Try again.")
     }
 
     /** Sends typed text. Long text and multi-line text go as a paste, so it arrives in one piece. */
@@ -428,7 +433,8 @@ class WorkspaceController(
 
     /** Shows every pane again, or only the one with the keyboard. A zoom made on another device is undone as well. */
     fun toggleZoom(window: dev.compy.rex.WindowView?) {
-        val elsewhere = window?.zoomedBlockId
+        // Asked of the window as Rex has it: given the one on screen, the phone's own zoom would look like Rex's.
+        val elsewhere = (window?.let { w -> connection.views.value[sessionId]?.windows?.firstOrNull { it.id == w.id } } ?: window)?.zoomedBlockId
         if (elsewhere != null) {
             zoomPane(elsewhere, false)
             zoom(false)

@@ -1,5 +1,6 @@
 package dev.compy.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +66,7 @@ fun HostDialog(name: String, icon: HostIcon, onDismiss: () -> Unit, onConfirm: (
     var text by remember { mutableStateOf(name) }
     var chosen by remember { mutableStateOf(icon) }
     val scheme = MaterialTheme.colorScheme
+    val haptics = LocalHaptics.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Name and icon") },
@@ -73,29 +75,40 @@ fun HostDialog(name: String, icon: HostIcon, onDismiss: () -> Unit, onConfirm: (
                 OutlinedTextField(text, { text = it }, singleLine = true, label = { Text("Name") }, modifier = Modifier.fillMaxWidth())
                 // Says which icon is chosen in words, since a small drawing alone can be hard to tell.
                 Text("Icon: ${chosen.label}", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
-                HostIcon.entries.chunked(6).forEach { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                // Four to a row, so each is a fingertip wide on the narrowest phone.
+                HostIcon.entries.chunked(4).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         row.forEach { option ->
                             val selected = option == chosen
+                            val fill by animateColorAsState(if (selected) scheme.primaryContainer else scheme.surfaceContainerHighest, Motion.effects(), label = "icon-fill")
+                            val ink by animateColorAsState(if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant, Motion.effects(), label = "icon-ink")
                             Box(
                                 Modifier
-                                    .size(40.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(if (selected) scheme.secondaryContainer else scheme.surfaceContainerHigh)
-                                    .clickable(role = Role.RadioButton, onClickLabel = option.label) { chosen = option },
+                                    .background(fill)
+                                    .clickable(role = Role.RadioButton, onClickLabel = option.label) {
+                                        if (!selected) haptics.tick()
+                                        chosen = option
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    option.image, option.label, Modifier.size(20.dp),
-                                    tint = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
-                                )
+                                Icon(option.image, option.label, Modifier.size(24.dp), tint = ink)
                             }
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(text.trim(), chosen) }, enabled = text.isNotBlank()) { Text("Save") } },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    haptics.confirm()
+                    onConfirm(text.trim(), chosen)
+                },
+                enabled = text.isNotBlank(),
+            ) { Text("Save") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

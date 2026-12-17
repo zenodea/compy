@@ -353,6 +353,7 @@ internal fun SshKeyCard(app: AppState) {
     val context = LocalContext.current
     // Made on first use, which takes a moment, so not while the screen is being drawn.
     val line by produceState<String?>(null) { value = withContext(Dispatchers.IO) { runCatching { app.sshKeys.pair().publicLine }.getOrNull() } }
+    val haptics = LocalHaptics.current
     var copied by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(scheme.surfaceContainerHigh).padding(14.dp),
@@ -372,6 +373,7 @@ internal fun SshKeyCard(app: AppState) {
             onClick = {
                 val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Compy SSH key", line))
+                haptics.confirm()
                 copied = true
             },
         ) { Text(if (copied) "Copied" else "Copy key") }

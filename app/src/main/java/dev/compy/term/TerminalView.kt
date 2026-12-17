@@ -610,6 +610,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         canvas.scale(s, s)
         // A picture under the text goes over the cells' own backgrounds, so those are drawn for
         // every row first. With no such picture each row keeps its background in its recording.
+        imageArea.rewind()
         drawImages(canvas, IMAGE_UNDER_ALL)
         // The selection as one rounded shape, under every row; the rows leave its cells unpainted.
         drawSelection(canvas, cols, rows, defaultFg)
@@ -621,6 +622,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             drawRows(canvas, cols, rows, defaultFg, defaultBg, ROW_BACKGROUNDS or ROW_TEXT)
         }
         drawImages(canvas, IMAGE_OVER_TEXT)
+        drawSelectionOverPictures(canvas)
         canvas.translate(0f, scrollFrac)
         drawLinks(canvas, defaultFg)
         drawFlash(canvas, defaultFg)
@@ -632,7 +634,9 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         drawScrollbar(canvas)
         drawEdges(canvas)
         drawSizeReadout(canvas)
-        (copy?.mode?.status() ?: keyHint)?.let { drawCopyChip(canvas, it, defaultFg, defaultBg) }
+        // In copy mode the bar under the pane says what the mark would, when there is one.
+        val c = copy
+        (if (c != null) c.mode.status().takeIf { onCopyChanged == null } else keyHint)?.let { drawCopyChip(canvas, it, defaultFg, defaultBg) }
         if (blinks && interactive) {
             // One pending redraw, at the next change of phase. Every frame used to add its own,
             // each of which drew a frame that added another, so a burst of output left the view
@@ -801,6 +805,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             val right = Math.round(images[at + 3] * cellW + (images[at + 5] + images[at + 7]) * kx).toFloat()
             val bottom = Math.round(images[at + 4] * cellH + (images[at + 6] + images[at + 8]) * ky) + scrollFrac
             if (right <= left || bottom <= top) continue
+            // Drawn after the selection, so it is tinted again on top; see drawSelectionOverPictures.
+            if (layer != IMAGE_UNDER_ALL) imageArea.addRect(left, top, right, bottom, Path.Direction.CW)
             // The part shown fills that place, which says how large the whole picture is drawn.
             val scaleX = (right - left) / images[at + 11]
             val scaleY = (bottom - top) / images[at + 12]
@@ -913,6 +919,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                 break@search
             }
         }
+        selectionShown = any
         if (!any) return
         val shape = SelectionShape.build(cols, first, rows, cellW, cellH, min(cellH * 0.35f, 7f * density), ::selected)
         selectionPath.rewind()
@@ -942,6 +949,25 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         canvas.translate(0f, scrollFrac)
         canvas.drawPath(selectionPath, selectionPaint)
         if (shape.fillets.isNotEmpty()) canvas.drawPath(selectionCorners, selectionPaint)
+        canvas.restore()
+    }
+
+    /** Where pictures that cover the selection were drawn this frame. */
+    private val imageArea = Path()
+    private var selectionShown = false
+
+    /**
+     * A picture is drawn over the selection's shape, which would hide what is selected on it. The
+     * shape is laid over the pictures again, see-through, so a selection across one still shows.
+     */
+    private fun drawSelectionOverPictures(canvas: Canvas) {
+        if (!selectionShown || imageArea.isEmpty) return
+        canvas.save()
+        canvas.clipPath(imageArea)
+        canvas.translate(0f, scrollFrac)
+        selectionPaint.alpha = SELECTION_OVER_PICTURE_ALPHA
+        canvas.drawPath(selectionPath, selectionPaint)
+        selectionPaint.alpha = 255
         canvas.restore()
     }
 
@@ -1145,6 +1171,13 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
 
     val inCopyMode: Boolean get() = copy != null
 
+    /** Told what copy mode is doing after every key, and null when it ends, for a bar to show and work it by touch. */
+    var onCopyChanged: ((CopyState?) -> Unit)? = null
+
+    private fun reportCopy() {
+        onCopyChanged?.invoke(copy?.mode?.let { CopyState.of(it) })
+    }
+
     /** What the keyboard's shortcuts are waiting for, shown in the pane's corner: a key mode, or the start of a sequence. */
     var keyHint: String? = null
         set(value) {
@@ -1181,28 +1214,40 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         copy = started
         copyLive = live
         show(started.source)
+        haptics.toggle(true)
+        reportCopy()
         return true
     }
 
     /** Leaves copy mode and shows the live terminal again, with [yank] copying what was selected first. */
     fun exitCopyMode(yank: Boolean) {
         val c = copy ?: return
-        if (yank) c.selectedText()?.let { host?.copyText(it) }
+        val text = if (yank) c.selectedText() else null
+        if (text != null) host?.copyText(text) else haptics.toggle(false)
         val live = copyLive
         dropCopy()
         show(live)
     }
 
     private fun dropCopy() {
+        val was = copy
         copy?.close()
         copy = null
         copyLive = null
+        if (was != null) reportCopy()
     }
 
     /** Gives a key to copy mode. False when the pane isn't in copy mode, and the key is the program's. */
     fun copyKey(key: RexKey): Boolean {
         val c = copy ?: return false
         CopyKey.of(key)?.let { copyDid(c.mode.key(it)) }
+        return true
+    }
+
+    /** Gives copy mode one of its keys, as a button for it does. False when the pane isn't in copy mode. */
+    fun copyPress(key: CopyKey): Boolean {
+        val c = copy ?: return false
+        copyDid(c.mode.key(key))
         return true
     }
 
@@ -1270,6 +1315,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     private fun copyChanged() {
         copy?.show()
         invalidate()
+        reportCopy()
     }
 
     /** Copy mode's cursor: the cell it is on, filled and outlined, wherever the terminal's own was. */
@@ -1289,16 +1335,25 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         canvas.drawRect(left + inset, top + inset, right - inset, top + cellH - inset, linePaint)
     }
 
-    /** Says the pane is in copy mode, and what the mode is waiting for, in its top corner. */
+    /**
+     * Says what the keys wait for, a key mode or the rest of a sequence, or that the pane is in
+     * copy mode. It sits in the middle, clear of the buttons in a pane's corners, at the top or
+     * the foot of the pane, whichever is further from the cursor, so it stays
+     * away from what is being typed.
+     */
     private fun drawCopyChip(canvas: Canvas, text: String, defaultFg: Int, defaultBg: Int) {
         chipPaint.textSize = 12f * scaledDensity
         chipPaint.typeface = android.graphics.Typeface.DEFAULT_BOLD
         val padX = 10 * density
         val h = 24 * density
         val w = min(chipPaint.measureText(text) + padX * 2, width - 16 * density)
-        val right = width - 8 * density
-        val top = padTop
-        rect.set(right - w, top, right, top + h)
+        val left = (width - w) / 2
+        val c = copy
+        val cursorRow = if (c != null) c.mode.cursor.y - c.offset else meta[GhosttyTerminal.META_CURSOR_Y] + rowsUp()
+        val cursorMiddle = originY + ((cursorRow + 0.5f) * cellH + scrollFrac) * drawScale
+        val foot = height - padding
+        val top = if (cursorMiddle < (padTop + foot) / 2) foot - h - 8 * density else padTop.toFloat()
+        rect.set(left, top, left + w, top + h)
         chipPaint.color = defaultFg
         canvas.drawRoundRect(rect, h / 2, h / 2, chipPaint)
         chipPaint.color = defaultBg
@@ -1517,7 +1572,17 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                     ID_OPEN -> openTarget(target)
                     ID_COPY -> host?.copyText(written)
                     ID_SHARE -> host?.shareText(written)
-                    ID_SELECT -> startSelection(col, row)
+                    ID_SELECT -> {
+                        startSelection(col, row)
+                        // The whole link or path, not the word under the finger, which stops at its slashes.
+                        val first = target.segments.minWithOrNull(compareBy({ it.row }, { it.start }))
+                        val last = target.segments.maxWithOrNull(compareBy({ it.row }, { it.end }))
+                        if (first != null && last != null) session?.terminal?.selectRange(first.start, first.row, last.end, last.row)
+                        draggingHandle = 0
+                        readSelection()
+                        invalidate()
+                        updateActionMode()
+                    }
                 }
                 return true
             }
@@ -2052,7 +2117,9 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                 // A tap puts copy mode's cursor where it lands.
                 c.mode.moveCursorTo(CopyPoint(cellX(e.x), c.mode.top + cellY(e.y).coerceAtLeast(0)))
                 copyChanged()
-                host?.onTapped()
+                // Only to move the keyboard here: copy mode's bar works by touch, so a tap never
+                // brings the phone's keyboard up over the text being chosen from.
+                if (!paneFocused) host?.onTapped()
                 return true
             }
             if (selecting) {
@@ -2781,6 +2848,10 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         private const val FLASH_MS = 380L
         /** How far two fingers move before they are taken to be pinching or swiping. The screen around the pane uses the same. */
         const val TWO_FINGER_SLOP_DP = 16f
+
+        /** How much of the selection's color shows over a picture it crosses. */
+        private const val SELECTION_OVER_PICTURE_ALPHA = 0x73
+
         /** The weight that makes a conic curve a quarter of a circle. */
         private const val QUARTER_CIRCLE = 0.70710677f
         private const val TRIPLE_TAP_MS = 450L

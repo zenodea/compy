@@ -274,7 +274,7 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
             connection.shutdown()
             tunnels.remove(id)?.close()
         }
-        _connections.value = next
+        _connections.value = InOrder(next)
     }
 
     private suspend fun watchHost(c: ServerConnection) = coroutineScope {
@@ -524,4 +524,14 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         const val BuildConfigVersion = dev.compy.BuildConfig.VERSION_NAME
         private const val MAX_CHAT_PANES = 200
     }
+}
+
+/**
+ * The connections in the order the servers are listed. A plain map counts as unchanged when only
+ * its order changes, so moving a server up or down wouldn't show until something else changed.
+ */
+private class InOrder(private val map: Map<String, ServerConnection>) : Map<String, ServerConnection> by map {
+    override fun equals(other: Any?): Boolean = other is InOrder && map == other.map && map.keys.toList() == other.map.keys.toList()
+
+    override fun hashCode(): Int = map.hashCode()
 }

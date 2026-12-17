@@ -64,7 +64,8 @@ internal fun perform(command: ClientCommand, controller: WorkspaceController, ui
             view?.tabMoveTarget(shown, command.forward)?.let { connection.moveWindow(sessionId, shown, it.beforeWindowId, message) }
         }
 
-        ClientCommand.ZoomPane -> controller.zoomPane(focused ?: return false, window?.zoomedBlockId == null)
+        // A zoom made on the phone alone isn't Rex's to undo, so showing every pane again goes the way the menu's does.
+        ClientCommand.ZoomPane -> if (window?.zoomedBlockId != null) controller.toggleZoom(window) else controller.zoomPane(focused ?: return false, true)
         ClientCommand.ClosePane -> connection.closeBlock(sessionId, focused ?: return false, message)
         ClientCommand.CloseOtherPanes -> {
             val keep = focused ?: return false
@@ -148,7 +149,6 @@ internal fun perform(command: ClientCommand, controller: WorkspaceController, ui
                 number = { (args?.get(it) as? JsonPrimitive)?.intOrNull },
             )
             if (!did) return false
-            if (command.action == "enter") view.showKeyboard()
         }
 
         ClientCommand.Find -> ui.find()

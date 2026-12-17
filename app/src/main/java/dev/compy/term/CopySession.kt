@@ -140,3 +140,13 @@ internal class CopySession private constructor(val terminal: GhosttyTerminal, gr
         }
     }
 }
+
+/**
+ * What copy mode is doing, as a bar over the pane shows it: the kind of selection there is, or
+ * null for none yet, whether a search is being typed, and the mode's own short note.
+ */
+data class CopyState(val selection: CopyKind?, val searching: Boolean, val status: String) {
+    companion object {
+        fun of(mode: CopyMode) = CopyState(if (mode.anchor != null) mode.kind else null, mode.searching, mode.status())
+    }
+}

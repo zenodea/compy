@@ -108,6 +108,7 @@ import dev.compy.rex.LayerView
 import dev.compy.rex.LayoutNode
 import dev.compy.rex.TerminalSession
 import dev.compy.rex.WindowView
+import dev.compy.term.CopyState
 import dev.compy.term.TerminalLook
 import dev.compy.term.TerminalView
 import dev.compy.term.terminalThemeId
@@ -213,6 +214,7 @@ fun PaneArea(
     // Closed here, a pane leaves at once and the others take its room before Rex answers.
     val closing by controller.connection.closing.ids.collectAsState()
     val exits = remember(window.id) { PaneExits() }
+    val paneSwap = remember(window.id) { PaneSwaps() }
     Box(
         modifier.layout { measurable, constraints ->
             // What the workspace adds under its content for the keyboard, over what it leaves
@@ -249,7 +251,9 @@ fun PaneArea(
         if (look.tight && multiple) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.outlineVariant))
         }
-        val shown = panes.map { (blockId, rect) -> blockId to if (zoomed == blockId) whole else rect }
+        val swap = paneSwap.next(zoomed, panes)
+        // The pane that was filling the window keeps its place while it fades, rather than shrinking back first.
+        val shown = panes.map { (blockId, rect) -> blockId to if (zoomed == blockId || swap?.from == blockId) whole else rect }
         val leaving = exits.update(shown, gone = { it in closing || window.blocks.none { b -> b.id == it } })
         // Where a pane left, the terminal's own color shows until its neighbours have grown over it.
         if (leaving.isNotEmpty()) {
@@ -277,6 +281,8 @@ fun PaneArea(
                     leaving = left,
                     hidden = { room.hidden },
                     extent = extent,
+                    swapIn = swap?.takeIf { it.to == blockId },
+                    swapOut = swap?.from == blockId,
                 ) {
                     TerminalPane(
                         controller = controller,
@@ -816,15 +822,32 @@ private fun AnimatedPane(
     leaving: Boolean = false,
     hidden: () -> Int = { 0 },
     extent: PaneExtent? = null,
+    /** Takes the place of the pane that filled the window, coming in from the side it lies on. */
+    swapIn: PaneSwap? = null,
+    /** Filled the window and gives way to another: it fades where it is. */
+    swapOut: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     // A spring, so a new layout from Rex arriving mid-glide turns the panes around without a jump.
-    val spec: AnimationSpec<Float> = if (snap) snap() else Motion.spatialFraction()
+    // Between two panes that each fill the window, nothing glides: one goes, then the other comes.
+    val spec: AnimationSpec<Float> = if (snap || swapIn != null || swapOut) snap() else Motion.spatialFraction()
     val x = animateFloatAsState(target.x, spec, label = "pane-x")
     val y = animateFloatAsState(target.y, spec, label = "pane-y")
     val w = animateFloatAsState(target.w, spec, label = "pane-w")
     val h = animateFloatAsState(target.h, spec, label = "pane-h")
-    val fade = animateFloatAsState(if (visible) 1f else 0f, Motion.effects(), label = "pane-fade")
+    val fadeSpec: AnimationSpec<Float> = when {
+        swapOut -> tween(90, easing = Motion.StandardAccelerate)
+        swapIn != null -> Motion.enter(210, 90)
+        else -> Motion.effects()
+    }
+    val fade = animateFloatAsState(if (visible) 1f else 0f, fadeSpec, label = "pane-fade")
+    // The same short slide as a window switch, from the side the pane lies on.
+    val slide = remember { Animatable(0f) }
+    LaunchedEffect(swapIn) {
+        if (swapIn == null) return@LaunchedEffect slide.snapTo(0f)
+        slide.snapTo(1f)
+        slide.animateTo(0f, Motion.enter())
+    }
     // A pane being carried elsewhere stays in place, faded, until it lands.
     val dim = animateFloatAsState(if (dimmed) 0.4f else 1f, Motion.effects(), label = "pane-dim")
     val stay = animateFloatAsState(if (leaving) 0f else 1f, if (leaving) Motion.exit() else Motion.enter(), label = "pane-leave")
@@ -839,6 +862,10 @@ private fun AnimatedPane(
                 val scale = (0.94f + 0.06f * enter.value) * (0.9f + 0.1f * stay.value)
                 scaleX = scale
                 scaleY = scale
+                if (swapIn != null) {
+                    translationX = swapIn.dx * size.width / 10 * slide.value
+                    translationY = swapIn.dy * size.height / 10 * slide.value
+                }
             },
     ) { content() }
 }
@@ -1240,6 +1267,7 @@ fun TerminalPane(
     val emptyColor = paneBackground(controller)
     val fontSize = settings.paneFontSizes[blockId] ?: settings.fontSizeSp
     var scrolledUp by remember(blockId) { mutableStateOf(false) }
+    var copying by remember(blockId) { mutableStateOf<CopyState?>(null) }
     val chatSwap = remember { Motion.fadeThrough() }
     val terminalShown = animateFloatAsState(
         if (chat) 0f else 1f,
@@ -1271,6 +1299,7 @@ fun TerminalPane(
                     // A keyboard only covers the pane. The terminal keeps the size it has without one.
                     view.fullHeight = { extent?.full ?: 0 }
                     view.onScrolledUp = { scrolledUp = it }
+                    view.onCopyChanged = { copying = it }
                     view.bind(session)
                     controller.register(blockId, view)
                 }
@@ -1321,9 +1350,10 @@ fun TerminalPane(
                 modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
             )
         }
+        CopyModeOverlay(controller, blockId, copying.takeIf { interactive && !chat }, Modifier.align(Alignment.BottomCenter).padding(8.dp))
         // While looking back through history, one tap returns to the newest line.
         AnimatedVisibility(
-            scrolledUp && interactive && !chat,
+            scrolledUp && interactive && !chat && copying == null,
             Modifier.align(Alignment.BottomEnd).padding(10.dp),
             enter = fadeIn(motion(MOTION_SHORT)) + scaleIn(motion(MOTION_SHORT), initialScale = 0.7f),
             exit = fadeOut(motion(MOTION_SHORT)) + scaleOut(motion(MOTION_SHORT), targetScale = 0.7f),
