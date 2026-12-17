@@ -16,32 +16,31 @@ object TerminalLinks {
     /** [rows] holds one string per screen row, with one character per column. */
     fun find(rows: List<String>): List<Link> {
         val links = mutableListOf<Link>()
-        var y = 0
-        while (y < rows.size) {
+        // How much of each row's start is the rest of a link from the row above. The row is still
+        // searched after that: a second link often starts on the row the first one wrapped onto.
+        val taken = IntArray(rows.size)
+        for (y in rows.indices) {
             val row = rows[y]
-            var nextRow = y + 1
-            if ("://" in row) {
-                for (match in URL.findAll(row)) {
-                    val text = StringBuilder(match.value)
-                    val segments = mutableListOf(Segment(y, match.range.first, match.range.last))
-                    // A link touching the right edge may carry on at the start of the next row.
-                    var at = y
-                    var reachedEdge = match.range.last == rows[at].length - 1
-                    while (reachedEdge && at + 1 < rows.size) {
-                        val next = rows[at + 1]
-                        val stop = next.indexOfFirst { it in NOT_URL }
-                        val run = if (stop < 0) next.length else stop
-                        if (run == 0) break
-                        text.append(next, 0, run)
-                        at++
-                        segments += Segment(at, 0, run - 1)
-                        reachedEdge = run == next.length
-                    }
-                    if (at + 1 > nextRow) nextRow = at + 1
-                    links += trimmed(text.toString(), segments)
+            if (taken[y] >= row.length || row.indexOf("://", taken[y]) < 0) continue
+            for (match in URL.findAll(row, taken[y])) {
+                val text = StringBuilder(match.value)
+                val segments = mutableListOf(Segment(y, match.range.first, match.range.last))
+                // A link touching the right edge may carry on at the start of the next row.
+                var at = y
+                var reachedEdge = match.range.last == rows[at].length - 1
+                while (reachedEdge && at + 1 < rows.size) {
+                    val next = rows[at + 1]
+                    val stop = next.indexOfFirst { it in NOT_URL }
+                    val run = if (stop < 0) next.length else stop
+                    if (run == 0) break
+                    text.append(next, 0, run)
+                    at++
+                    taken[at] = run
+                    segments += Segment(at, 0, run - 1)
+                    reachedEdge = run == next.length
                 }
+                links += trimmed(text.toString(), segments)
             }
-            y = nextRow
         }
         return links
     }

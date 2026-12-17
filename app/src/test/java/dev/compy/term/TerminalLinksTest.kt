@@ -35,4 +35,10 @@ class TerminalLinksTest {
     @Test fun ignoresOtherText() {
         assertEquals(emptyList<TerminalLinks.Link>(), TerminalLinks.find(listOf("no links here", "ftp://nope")))
     }
+
+    @Test fun findsALinkThatStartsOnTheRowAnotherWrappedOnto() {
+        val links = TerminalLinks.find(listOf("see https://example.co", "m/page and http://loca", "lhost:3000/app and fil"))
+        assertEquals(listOf("https://example.com/page", "http://localhost:3000/app"), links.map { it.url })
+        assertEquals(listOf(TerminalLinks.Segment(1, 11, 21), TerminalLinks.Segment(2, 0, 13)), links[1].segments)
+    }
 }
