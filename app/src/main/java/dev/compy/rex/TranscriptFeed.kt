@@ -42,7 +42,12 @@ class TranscriptFeed(
         val entries: List<ChatEntry> = emptyList(),
         val hasOlder: Boolean = false,
         val loadingOlder: Boolean = false,
-    )
+        /** The version of the host's compy.lua, from its last answer. */
+        val hostVersion: Int? = null,
+    ) {
+        /** The host's compy.lua is older than the app's, though it reads this agent. */
+        val canUpdateHost: Boolean get() = hostVersion != null && hostVersion < COMPY_LUA_VERSION
+    }
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -194,7 +199,7 @@ class TranscriptFeed(
             _state.value = State(status = Status.Unsupported(agent), agent = agent)
             return null
         }
-        _state.update { it.copy(agent = agent) }
+        _state.update { it.copy(agent = agent, hostVersion = result["version"].int()) }
         return result
     }
 

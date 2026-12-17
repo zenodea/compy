@@ -17,6 +17,7 @@ import dev.compy.rex.RexKey
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.TranscriptFeed
 import dev.compy.rex.hostSetupCommand
+import dev.compy.rex.HostInstall
 import dev.compy.rex.shellSetupCommand
 import dev.compy.term.TerminalView
 import kotlinx.coroutines.Dispatchers
@@ -293,6 +294,15 @@ class WorkspaceController(
     fun copyHostSetup() {
         copy(hostSetupCommand(context.assets.open("compy.lua").use { it.readBytes() }))
     }
+
+    /** Sets this server's computer up for agent chat with one tap; see [HostInstall]. */
+    val hostInstall = HostInstall(connection, app.scope) { context.assets.open("compy.lua").use { it.readBytes() } }
+
+    /** Installs or updates compy.lua on the host, then reads the pane's chat again. */
+    fun setUpChat(blockId: String) = hostInstall.start(sessionId, blockId) { feeds.values.forEach { it.nudge() } }
+
+    /** The chat's quiet "update" line was closed, which holds for as long as the session is open. */
+    var chatUpdateDismissed by mutableStateOf(false)
 
     fun press(def: KeyDef) {
         when (def.kind) {

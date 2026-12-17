@@ -99,6 +99,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.compy.rex.ChatEntry
 import dev.compy.rex.ChatImage
+import dev.compy.rex.HostInstall
 import dev.compy.rex.ResultEntry
 import dev.compy.rex.TranscriptFeed
 import kotlinx.coroutines.CancellationException
@@ -143,8 +144,8 @@ fun AgentChat(
     Column(Modifier.fillMaxSize()) {
         when (val s = state.status) {
             TranscriptFeed.Status.Loading -> Centered(Modifier.weight(1f)) { CircularProgressIndicator(Modifier.size(28.dp)) }
-            TranscriptFeed.Status.NotInstalled -> SetupNeeded(controller, update = false, Modifier.weight(1f))
-            TranscriptFeed.Status.Outdated -> SetupNeeded(controller, update = true, Modifier.weight(1f))
+            TranscriptFeed.Status.NotInstalled -> SetupNeeded(controller, blockId, update = false, Modifier.weight(1f))
+            TranscriptFeed.Status.Outdated -> SetupNeeded(controller, blockId, update = true, Modifier.weight(1f))
             TranscriptFeed.Status.NoAgent -> Centered(Modifier.weight(1f)) {
                 Explain("No agent Compy can read is running in this pane.", onShowTerminal)
             }
@@ -163,6 +164,7 @@ fun AgentChat(
                     onCloseSearch = { searching = false },
                     modifier = Modifier.weight(1f),
                 ) {
+                    if (state.canUpdateHost && !controller.chatUpdateDismissed) UpdateLine(controller, blockId)
                     when {
                         status?.isBlocked == true -> AskingBar(status.message, onShowTerminal)
                         // Escape is what stops Claude Code, Codex and Pi in the middle of their work.
@@ -652,10 +654,11 @@ private fun Banner(message: String) {
     }
 }
 
-/** What to do on a host whose Rex config doesn't load compy.lua yet. */
+/** What to do on a host whose Rex config doesn't load compy.lua yet, or loads one too old for this pane. */
 @Composable
-private fun SetupNeeded(controller: WorkspaceController, update: Boolean, modifier: Modifier) {
+private fun SetupNeeded(controller: WorkspaceController, blockId: String, update: Boolean, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
+    val install by controller.hostInstall.state.collectAsState()
     Column(
         // It scrolls, so the button stays in reach in a short pane or above the keyboard.
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -663,27 +666,94 @@ private fun SetupNeeded(controller: WorkspaceController, update: Boolean, modifi
     ) {
         Text(if (update) "Update chat on this host" else "Set up chat on this host", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
         Text(
-            (if (update) {
-                "The computer running Rex has an older compy.lua, which doesn't know the agent in this pane. Chat now reads Claude Code, Codex and Pi.\n\n"
+            if (update) {
+                "The computer running Rex has an older compy.lua, which doesn't know the agent in this pane. Chat now reads Claude Code, Codex and Pi."
             } else {
-                "Compy reads an agent's conversation through a small Rex action, which the computer running Rex has to load.\n\n"
-            }) +
-                "1. Tap Copy command.\n" +
-                "2. Paste it into a shell on that computer and press Enter. A shell pane here in Compy works.\n" +
-                "3. Come back to this pane. The chat shows up by itself.",
+                "Compy reads an agent's conversation through a small Rex action, which the computer running Rex has to load."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = scheme.onSurfaceVariant,
         )
-        Button(onClick = { controller.copyHostSetup() }) {
+        // Changing a config on another computer with one tap must not come as a surprise.
+        Text(
+            "This saves one file, compy.lua, in ~/.config/rex on that computer and adds one line to Rex's config there.",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+        SetupButton(install, update) { controller.setUpChat(blockId) }
+        (install as? HostInstall.State.Failed)?.let { failed ->
+            Text(failed.message, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+        }
+        OutlinedButton(onClick = { controller.copyHostSetup() }) {
             Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
             Spacer(Modifier.size(8.dp))
             Text("Copy command")
         }
         Text(
-            "The command saves compy.lua in ~/.config/rex, loads it from init.lua and reloads Rex's config.",
+            "Or do it by hand: paste the command into a shell on that computer. The chat shows up by itself.",
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )
+    }
+}
+
+/** Runs the setup, and says so while it runs. */
+@Composable
+private fun SetupButton(install: HostInstall.State, update: Boolean, onClick: () -> Unit) {
+    val running = install == HostInstall.State.Running
+    Button(onClick = onClick, enabled = !running) {
+        if (running) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Icon(Icons.Rounded.Build, null, Modifier.size(16.dp))
+        }
+        Spacer(Modifier.size(8.dp))
+        Text(
+            when {
+                running && update -> "Updating…"
+                running -> "Setting up…"
+                install is HostInstall.State.Failed -> "Try again"
+                update -> "Update"
+                else -> "Set up"
+            },
+        )
+    }
+}
+
+/**
+ * A quiet line under a chat whose host has an older compy.lua that still reads it, offering the
+ * newer one. Closing it hides it while the session stays open.
+ */
+@Composable
+private fun UpdateLine(controller: WorkspaceController, blockId: String) {
+    val install by controller.hostInstall.state.collectAsState()
+    val scheme = MaterialTheme.colorScheme
+    val failed = install as? HostInstall.State.Failed
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            failed?.message ?: "A newer compy.lua is ready for this host",
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (failed != null) scheme.error else scheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val running = install == HostInstall.State.Running
+        TextButton(
+            onClick = { controller.setUpChat(blockId) },
+            enabled = !running,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.height(32.dp),
+        ) {
+            Text(if (running) "Updating…" else "Update", style = MaterialTheme.typography.labelMedium)
+        }
+        TextButton(
+            onClick = { controller.chatUpdateDismissed = true },
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.size(32.dp),
+        ) {
+            Icon(Icons.Rounded.Close, "Not now", Modifier.size(16.dp))
+        }
     }
 }
 

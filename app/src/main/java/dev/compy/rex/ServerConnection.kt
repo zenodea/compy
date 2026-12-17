@@ -1225,6 +1225,16 @@ class ServerConnection(
         }
     }
 
+    /**
+     * One call on this connection, attached to [sessionId] first so its blocks answer, for work
+     * kept in files of its own such as [HostInstall]. Throws [RexError].
+     */
+    suspend fun callInSession(sessionId: String, method: String, payload: JsonObject, timeoutMs: Long = 15_000): JsonElement? {
+        val c = control ?: throw RexError("disconnected", "Not connected to ${_label.value}", 0)
+        ensureAttached(sessionId)
+        return c.call(method, payload, timeoutMs)
+    }
+
     private suspend fun transcriptAction(
         sessionId: String,
         blockId: String,

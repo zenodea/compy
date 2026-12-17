@@ -19,7 +19,7 @@ or a tablet, with live terminals drawn through libghostty-vt.
   Finished and Quiet. Compy tells you when an agent needs you, finishes or fails, and you can
   reply from the notification. A widget and a Quick Settings tile show the same.
 - **Agents as a chat.** Read a Claude Code pane as a conversation instead of a terminal, and type
-  back. It needs a one-time [setup on the host](#agent-chat).
+  back. It needs a one-time [setup on the host](#agent-chat), which takes one tap.
 - **Files from other apps.** Share files or text to Compy and they go to the pane you pick.
 - **Private.** No telemetry, a biometric lock, and optional screenshot blocking.
 
@@ -54,9 +54,15 @@ Sending files to a pane needs Rex with API revision 11 or later on the host.
 ### Agent chat
 
 Rex doesn't share agents' conversations with clients, so Compy reads them through a small action
-on the host. Open an agent's chat in Compy, tap **Copy command**, and run what it copies in a
-shell on the host. Or do the same by hand with [`rex/compy.lua`](rex/compy.lua), from a clone of
-this repository:
+on the host. Open an agent's chat in Compy and tap **Set up**. Compy runs the setup on the host
+in a terminal no window shows: it saves `compy.lua` in `~/.config/rex`, adds one line that loads
+it to the `init.lua` Rex reads (unless one is there already), reloads Rex's config, and closes the
+terminal. The chat then shows up by itself. If that fails, Compy says which step failed.
+
+The setup needs `/bin/sh` on the host, so it doesn't work on Windows, and it reloads the Rex server
+that `rex config reload` reaches there, normally the one Compy is connected to. Instead you can tap
+**Copy command** and run what it copies in a shell on the host, or do the same by hand with
+[`rex/compy.lua`](rex/compy.lua), from a clone of this repository:
 
 ```sh
 cp rex/compy.lua ~/.config/rex/compy.lua
@@ -64,8 +70,8 @@ echo 'pcall(dofile, os.getenv("HOME") .. "/.config/rex/compy.lua")' >> ~/.config
 rex config reload
 ```
 
-It reads only the transcript of the agent running in a pane. When a Compy release changes
-`compy.lua`, copy it again and run `rex config reload`.
+It reads only the transcript of the agent running in a pane. When a Compy release brings a newer
+`compy.lua`, a small line under the chat offers **Update**, which runs the same setup again.
 
 ## Building
 

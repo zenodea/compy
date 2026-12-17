@@ -227,6 +227,8 @@ internal fun parseDetachedBlocks(e: JsonElement?): List<BlockInfo> =
         val block = b.obj() ?: return@mapNotNull null
         // The docs say to treat a placement we don't recognize like detached.
         if (block["placement"].str() == "placed") return@mapNotNull null
+        // The terminal that sets a host up for chat is the app's own, and gone in seconds.
+        if (block["label"].str() == HOST_INSTALL_LABEL) return@mapNotNull null
         parseBlock(block)
     }
 
