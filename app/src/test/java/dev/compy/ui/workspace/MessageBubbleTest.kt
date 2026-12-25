@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
 
 class MessageBubbleTest {
     @Test fun staysOverTheTargetAndInsideTheSpaceAboveTheKeyboard() {
@@ -19,12 +20,14 @@ class MessageBubbleTest {
         assertEquals(IntOffset(400, 160), bubbleOffset(Offset(730f, 740f), bubble, room))
     }
 
-    @Test fun draftsAreSeparatePerHostPaneAndEditorAndSurviveReopening() {
+    @Test fun draftsAreSeparatePerHostPaneAndEditorAndSurviveReopening() = runBlocking {
         val drafts = PaneDrafts()
         drafts.field("a", "p").setTextAndPlaceCursorAtEnd("unfinished")
-        drafts.markSending("a", "p", true)
+        assertFalse(drafts.sendDraft("a", "p", chat = false, attached = false) {
+            assertTrue(drafts.sending("a", "p"))
+            false
+        })
         assertEquals("unfinished", drafts.field("a", "p").text.toString())
-        assertTrue(drafts.sending("a", "p"))
         assertFalse(drafts.sending("a", "p", chat = true))
         assertEquals("", drafts.get("a", "q"))
         assertEquals("", drafts.get("a", "p", chat = true))

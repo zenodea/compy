@@ -114,7 +114,6 @@ import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.clearText
 import dev.compy.ui.common.MOTION_SHORT
 import dev.compy.ui.common.Motion
 import dev.compy.ui.common.ProgramNames
@@ -626,18 +625,7 @@ internal suspend fun PaneDrafts.sendChat(
     attached: Boolean,
     send: suspend (String) -> Boolean,
 ): Boolean {
-    if (sending(serverId, blockId, chat = true)) return false
-    val field = field(serverId, blockId, chat = true)
-    val draft = field.text.toString()
-    if (draft.isBlank() && !attached) return false
-    markSending(serverId, blockId, true, chat = true)
-    try {
-        if (!send(draft.trim())) return false
-        if (field.text.toString() == draft) field.clearText()
-        return true
-    } finally {
-        markSending(serverId, blockId, false, chat = true)
-    }
+    return sendDraft(serverId, blockId, chat = true, attached = attached, send = send)
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)

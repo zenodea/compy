@@ -63,12 +63,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.key
 import androidx.compose.ui.graphics.SolidColor
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.ViewSidebar
@@ -176,7 +173,7 @@ import dev.compy.ui.insert.AttachmentRow
 import dev.compy.ui.insert.InsertTarget
 import dev.compy.ui.insert.UploadStrip
 import dev.compy.ui.insert.rememberInserter
-import dev.compy.ui.insert.sendWithAttachments
+import dev.compy.ui.insert.sendComposedMessage
 import dev.compy.ui.keybar.KeyBar
 import dev.compy.ui.palette.CommandPalette
 import dev.compy.ui.palette.FindBar
@@ -1534,29 +1531,14 @@ private fun PaneComposer(controller: WorkspaceController, pane: BlockInfo, title
                 FilledIconButton(
                     enabled = (text.isNotEmpty() || attached) && !sending && tray?.delivering != true,
                     onClick = {
-                        if (drafts.sending(server, pane.id)) return@FilledIconButton
-                        val sent = field.text.toString()
-                        drafts.markSending(server, pane.id, true)
                         controller.app.scope.launch(Dispatchers.Main.immediate) {
-                            fun delivered() {
-                                controller.app.updateSettings { it.copy(composerHistory = Composer.remembered(it.composerHistory, sent, Composer.MAX_RECENT)) }
-                                if (field.text.toString() == sent) {
-                                    field.clearText()
-                                    onClose()
-                                }
+                            val sent = field.text.toString()
+                            val delivered = drafts.sendDraft(server, pane.id, chat = false, attached = attached) { message ->
+                                sendComposedMessage(controller, pane.id, tray, message, sendsEnter)
                             }
-                            try {
-                                if (tray != null && attached) {
-                                    sendWithAttachments(controller, tray, sent, sendsEnter, ::delivered)
-                                } else {
-                                    connection.sendMessage(controller.sessionId, pane.id, sent, sendsEnter)
-                                    delivered()
-                                }
-                            } catch (e: Exception) {
-                                currentCoroutineContext().ensureActive()
-                                controller.showMessage(e.message ?: "Couldn’t send the message")
-                            } finally {
-                                drafts.markSending(server, pane.id, false)
+                            if (delivered) {
+                                controller.app.updateSettings { it.copy(composerHistory = Composer.remembered(it.composerHistory, sent, Composer.MAX_RECENT)) }
+                                if (field.text.isEmpty()) onClose()
                             }
                         }
                     },

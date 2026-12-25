@@ -260,11 +260,6 @@ internal const val PATHS_SETTLE_MS = 400L
  * has arrived, then [text], then Enter when [enter]. When a file can't be sent, says so and sends
  * nothing more, so the message can be sent again.
  */
-suspend fun sendWithAttachments(controller: WorkspaceController, tray: AttachmentTray, text: String, enter: Boolean, onSent: () -> Unit) {
-    if (sendComposedMessage(controller, tray.blockId, tray, text, enter)) onSent()
-}
-
-/** Both chat and the terminal composer keep the draft until the host acknowledges the send. */
 internal suspend fun sendComposedMessage(
     controller: WorkspaceController,
     blockId: String,
