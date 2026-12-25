@@ -1,7 +1,23 @@
 package dev.compy.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.LayoutDirection
+import kotlinx.coroutines.flow.drop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,17 +63,29 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.AppState
 import dev.compy.Selection
+import dev.compy.data.Grouping
+import dev.compy.data.boardGroup
 import dev.compy.rex.ProgramStatus
 import dev.compy.rex.ServerConnection
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import dev.compy.ui.common.BlockedColor
+import dev.compy.ui.common.EmptyState
+import dev.compy.ui.common.HostHeading
+import dev.compy.ui.common.LocalHaptics
+import dev.compy.ui.common.Motion
+import dev.compy.ui.common.PredictiveBackSurface
+import dev.compy.ui.common.ProgramNames
+import dev.compy.ui.common.ProgramTile
+import dev.compy.ui.common.RoundButton
+import dev.compy.ui.common.StatusDot
 
 /** The board's columns, in the order they stand side by side. */
-enum class BoardColumn(val title: String, val empty: String) {
-    Idle("Idle", "No idle agents"),
-    Running("Running", "Nothing is running"),
-    Attention("Attention", "Nothing needs you"),
-    Done("Done", "Nothing has finished"),
+enum class BoardColumn(val title: String, val empty: String, val hint: String) {
+    Idle("Idle", "No idle agents", "Agents waiting for their next task rest here."),
+    Running("Running", "Nothing is running", "Agents at work show here, with how far along they are when they say."),
+    Attention("Attention", "Nothing needs you", "Agents that ask you something or fail show up here."),
+    Done("Done", "Nothing has finished", "Agents that finish a task show up here."),
 }
 
 /**
@@ -66,7 +94,7 @@ enum class BoardColumn(val title: String, val empty: String) {
  */
 internal object BoardRules {
     private val AGENTS = setOf(
-        "claude", "codex", "codex-cli", "opencode", "pi", "gemini", "cursor", "amp", "aider", "copilot",
+        "claude", "codex", "codex-cli", "opencode", "pi", "rip", "gemini", "cursor", "amp", "aider", "copilot",
         "goose", "crush", "droid", "qwen", "cline", "kiro",
     )
     private val SHELLS = setOf("zsh", "bash", "fish", "sh", "dash", "nu", "elvish", "xonsh", "pwsh")
@@ -134,9 +162,9 @@ internal object BoardRules {
         }
     }
 
-    /** The order of a column's cards: by session when grouped, then the latest change first. */
-    fun <T> sorted(cards: List<T>, bySession: Boolean, rank: (T) -> Int, since: (T) -> Long): List<T> =
-        if (bySession) cards.sortedWith(compareBy<T> { rank(it) }.thenByDescending { since(it) }) else cards.sortedByDescending { since(it) }
+    /** The order of a column's cards: by their group when grouped, then the latest change first. */
+    fun <T> sorted(cards: List<T>, grouped: Boolean, rank: (T) -> Int, since: (T) -> Long): List<T> =
+        if (grouped) cards.sortedWith(compareBy<T> { rank(it) }.thenByDescending { since(it) }) else cards.sortedByDescending { since(it) }
 }
 
 private class BoardCard(
@@ -145,6 +173,10 @@ private class BoardCard(
     val sessionLabel: String,
     /** Where the card's session comes in the session list. */
     val sessionRank: Int,
+    val hostLabel: String,
+    val hostIcon: String?,
+    /** Where the card's host comes in the list of servers. */
+    val hostRank: Int,
     val blockId: String,
     val column: BoardColumn,
     val title: String,
@@ -157,6 +189,9 @@ private class BoardCard(
 ) {
     val key get() = "${connection.config.id}-$blockId"
     val since get() = status?.since ?: 0L
+
+    /** Where the card comes among the groups of [grouping], and the same for every card of one group. */
+    fun rank(grouping: Grouping): Int = if (grouping == Grouping.Host) hostRank else sessionRank
 }
 
 /** Every agent pane on every server as a card. */
@@ -164,8 +199,10 @@ private class BoardCard(
 private fun boardCards(servers: List<ServerConnection>): List<BoardCard> {
     val cards = mutableListOf<BoardCard>()
     var rank = 0
-    for (connection in servers) {
+    for ((hostRank, connection) in servers.withIndex()) {
         key(connection.config.id) {
+            val hostLabel by connection.label.collectAsState()
+            val hostIcon by connection.icon.collectAsState()
             val sessions by connection.sessions.collectAsState()
             val views by connection.views.collectAsState()
             val statuses by connection.statuses.collectAsState()
@@ -178,7 +215,7 @@ private fun boardCards(servers: List<ServerConnection>): List<BoardCard> {
                 rank++
                 val view = views[session.id] ?: continue
                 for (window in view.windows) for (block in window.blocks) {
-                    if (!block.creator.endsWith(".terminal")) continue
+                    if (!block.isShell) continue
                     val status = statuses[block.id]
                     val process = programs[block.id]
                     if (!BoardRules.isAgent(status, process)) continue
@@ -187,6 +224,9 @@ private fun boardCards(servers: List<ServerConnection>): List<BoardCard> {
                         sessionId = session.id,
                         sessionLabel = session.label.ifEmpty { "session" },
                         sessionRank = rank,
+                        hostLabel = hostLabel,
+                        hostIcon = hostIcon,
+                        hostRank = hostRank,
                         blockId = block.id,
                         column = BoardRules.column(status),
                         title = BoardRules.title(status, process, titles[block.id]),
@@ -213,10 +253,10 @@ private fun boardCards(servers: List<ServerConnection>): List<BoardCard> {
 fun AgentBoard(app: AppState, onBack: () -> Unit, onOpened: () -> Unit) {
     val connections by app.connections.collectAsStateWithLifecycle()
     val settings by app.settings.collectAsStateWithLifecycle()
-    val bySession = settings.boardBySession
+    val grouping = settings.boardGroup
     val cards = boardCards(connections.values.toList())
     val byColumn = BoardColumn.entries.associateWith { column ->
-        BoardRules.sorted(cards.filter { it.column == column }, bySession, { it.sessionRank }, { it.since })
+        BoardRules.sorted(cards.filter { it.column == column }, grouping != Grouping.None, { it.rank(grouping) }, { it.since })
     }
     val scheme = MaterialTheme.colorScheme
     // "4 min" on each card is kept up to date while the board is open.
@@ -228,96 +268,133 @@ fun AgentBoard(app: AppState, onBack: () -> Unit, onOpened: () -> Unit) {
         }
     }
     val open: (BoardCard) -> Unit = { card ->
-        app.select(Selection(card.connection.config.id, card.sessionId))
-        app.revealPane(card.connection, card.sessionId, card.blockId)
+        app.select(Selection(card.connection.config.id, card.sessionId), blockId = card.blockId)
         onOpened()
     }
-    BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize().background(scheme.background).statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", filled = false, onClick = onBack)
-            Text("Agents", Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.titleLarge)
-            // All cards in one run per column, or under the name of the session each is in.
-            Row(Modifier.padding(end = 4.dp).clip(CircleShape).background(scheme.surfaceContainerHigh)) {
-                listOf(false to "All", true to "By session").forEach { (grouped, label) ->
-                    val selected = bySession == grouped
-                    val fill by animateColorAsState(if (selected) scheme.secondaryContainer else scheme.surfaceContainerHigh, motion(MOTION_SHORT), label = "grouping")
-                    Text(
-                        label,
-                        Modifier
-                            .clip(CircleShape)
-                            .background(fill)
-                            .clickable { app.updateSettings { it.copy(boardBySession = grouped) } }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
-                    )
+    PredictiveBackSurface(onBack = onBack) {
+        Column(Modifier.fillMaxSize().background(scheme.background).statusBarsPadding().navigationBarsPadding()) {
+            // All cards in one run per column, or under the name of the session or the host each is on.
+            // With one server every card is on the same host, so that choice is left out.
+            val byHost = connections.size > 1 || grouping == Grouping.Host
+            val choices = listOfNotNull(
+                Grouping.None to "All",
+                Grouping.Session to "By session",
+                (Grouping.Host to "By host").takeIf { byHost },
+            )
+            val groupings = @Composable { modifier: Modifier ->
+                SingleChoiceSegmentedButtonRow(modifier) {
+                    choices.forEachIndexed { i, (grouped, label) ->
+                        SegmentedButton(
+                            selected = grouping == grouped,
+                            // The old setting too, which is the one an earlier build of Compy reads.
+                            onClick = { app.updateSettings { it.copy(boardGrouping = grouped, boardBySession = grouped == Grouping.Session) } },
+                            shape = SegmentedButtonDefaults.itemShape(i, choices.size),
+                            icon = {},
+                            label = { Text(label, maxLines = 1) },
+                        )
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", filled = false, onClick = onBack)
+                Text("Agents", Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1)
+                if (!byHost) groupings(Modifier.padding(end = 4.dp))
+            }
+            // Three choices don't fit beside the title on a phone, so they get a line of their own.
+            if (byHost) groupings(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                if (maxWidth >= 720.dp) {
+                    Row(Modifier.fillMaxSize().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BoardColumn.entries.forEach { column ->
+                            val list = byColumn[column].orEmpty()
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .padding(bottom = 8.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(scheme.surfaceContainerLow),
+                            ) {
+                                Row(Modifier.padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    ColumnMark(column)
+                                    Text(column.title, Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.titleSmall)
+                                    Text(list.size.toString(), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+                                }
+                                CardList(column, list, grouping, now, open)
+                            }
+                        }
+                    }
+                } else {
+                    val first = remember { BoardRules.firstColumn(byColumn.mapValues { it.value.size }) }
+                    val pager = rememberPagerState(initialPage = first.ordinal) { BoardColumn.entries.size }
+                    val scope = rememberCoroutineScope()
+                    Column(Modifier.fillMaxSize()) {
+                        ColumnTabs(pager, byColumn.mapValues { it.value.size }) { page ->
+                            scope.launch { pager.animateScrollToPage(page, animationSpec = Motion.spatial()) }
+                        }
+                        HorizontalPager(pager, Modifier.fillMaxSize().padding(top = 8.dp), pageSpacing = 8.dp) { page ->
+                            val column = BoardColumn.entries[page]
+                            CardList(column, byColumn[column].orEmpty(), grouping, now, open)
+                        }
+                    }
                 }
             }
         }
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            if (maxWidth >= 720.dp) {
-                Row(Modifier.fillMaxSize().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BoardColumn.entries.forEach { column ->
-                        val list = byColumn[column].orEmpty()
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .padding(bottom = 8.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(scheme.surfaceContainerLow),
-                        ) {
-                            Row(Modifier.padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                ColumnMark(column)
-                                Text(column.title, Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.titleSmall)
-                                Text(list.size.toString(), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
-                            }
-                            CardList(column, list, bySession, now, open)
-                        }
-                    }
-                }
-            } else {
-                val first = remember { BoardRules.firstColumn(byColumn.mapValues { it.value.size }) }
-                val pager = rememberPagerState(initialPage = first.ordinal) { BoardColumn.entries.size }
-                val scope = rememberCoroutineScope()
-                Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        BoardColumn.entries.forEach { column ->
-                            val selected = pager.currentPage == column.ordinal
-                            val fill by animateColorAsState(if (selected) scheme.secondaryContainer else scheme.surfaceContainerHigh, motion(MOTION_SHORT), label = "tab")
-                            Row(
-                                Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(fill)
-                                    .clickable { scope.launch { pager.animateScrollToPage(column.ordinal) } }
-                                    .padding(vertical = 8.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    column.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                                val count = byColumn[column].orEmpty().size
-                                if (count > 0) {
-                                    Text(
-                                        count.toString(),
-                                        Modifier.padding(start = 4.dp),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (column == BoardColumn.Attention) BlockedColor else scheme.primary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    HorizontalPager(pager, Modifier.fillMaxSize().padding(top = 8.dp), pageSpacing = 8.dp) { page ->
-                        val column = BoardColumn.entries[page]
-                        CardList(column, byColumn[column].orEmpty(), bySession, now, open)
-                    }
+    }
+}
+
+/**
+ * The four columns' names over the pager, with a marker behind the one shown. The marker is the
+ * pager's own position, so it follows a finger swiping between columns, and it is only drawn, so
+ * nothing is laid out again as it slides.
+ */
+@Composable
+private fun ColumnTabs(pager: PagerState, counts: Map<BoardColumn, Int>, onSelect: (Int) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalHaptics.current
+    val count = BoardColumn.entries.size
+    LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.drop(1).collect { haptics.tick() } }
+    val track = scheme.surfaceContainerHigh
+    val marker = scheme.secondaryContainer
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .height(48.dp)
+            .drawBehind {
+                val inset = 4.dp.toPx()
+                val trackTop = 2.dp.toPx()
+                val trackHeight = size.height - 2 * trackTop
+                drawRoundRect(track, Offset(0f, trackTop), Size(size.width, trackHeight), CornerRadius(trackHeight / 2))
+                val tab = size.width / count
+                val at = (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, count - 1f)
+                val left = if (layoutDirection == LayoutDirection.Rtl) size.width - (at + 1) * tab else at * tab
+                val height = trackHeight - 2 * inset
+                drawRoundRect(marker, Offset(left + inset, trackTop + inset), Size(tab - 2 * inset, height), CornerRadius(height / 2))
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BoardColumn.entries.forEach { column ->
+            val selected = pager.currentPage == column.ordinal
+            val text by animateColorAsState(if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant, Motion.effects(), label = "tab")
+            Row(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .clickable(role = Role.Tab) { onSelect(column.ordinal) },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(column.title, style = MaterialTheme.typography.labelMedium, color = text, maxLines = 1)
+                val n = counts[column] ?: 0
+                if (n > 0) {
+                    Text(
+                        n.toString(),
+                        Modifier.padding(start = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (column == BoardColumn.Attention) BlockedColor else scheme.primary,
+                    )
                 }
             }
         }
@@ -349,12 +426,19 @@ private fun ColumnMark(column: BoardColumn) {
     }
 }
 
+/** The picture an empty column shows. */
+private val BoardColumn.icon: ImageVector
+    get() = when (this) {
+        BoardColumn.Idle -> Icons.Rounded.Bedtime
+        BoardColumn.Running -> Icons.Rounded.Autorenew
+        BoardColumn.Attention -> Icons.Rounded.NotificationsNone
+        BoardColumn.Done -> Icons.Rounded.TaskAlt
+    }
+
 @Composable
-private fun CardList(column: BoardColumn, cards: List<BoardCard>, bySession: Boolean, now: Long, onOpen: (BoardCard) -> Unit) {
+private fun CardList(column: BoardColumn, cards: List<BoardCard>, grouping: Grouping, now: Long, onOpen: (BoardCard) -> Unit) {
     if (cards.isEmpty()) {
-        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text(column.empty, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        EmptyState(column.icon, column.empty, column.hint)
         return
     }
     LazyColumn(
@@ -364,21 +448,36 @@ private fun CardList(column: BoardColumn, cards: List<BoardCard>, bySession: Boo
     ) {
         var lastRank = -1
         cards.forEach { card ->
-            // With grouping on, each session's cards come under its name, in the session list's order.
-            if (bySession && card.sessionRank != lastRank) {
-                lastRank = card.sessionRank
-                item(key = "session-${card.sessionRank}") {
-                    Text(
-                        card.sessionLabel,
-                        Modifier.animateItem().padding(start = 6.dp, top = 4.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            // With grouping on, each session's or host's cards come under its name, in the order of the sidebar.
+            val rank = card.rank(grouping)
+            if (grouping != Grouping.None && rank != lastRank) {
+                lastRank = rank
+                item(key = "${grouping.name}-$rank") {
+                    if (grouping == Grouping.Host) {
+                        HostHeading(
+                            card.hostIcon,
+                            card.hostLabel,
+                            Modifier
+                                .animateItem(fadeInSpec = Motion.enter(), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit())
+                                .padding(start = 6.dp, top = 4.dp),
+                        )
+                    } else {
+                        Text(
+                            card.sessionLabel,
+                            Modifier
+                                .animateItem(fadeInSpec = Motion.enter(), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit())
+                                .padding(start = 6.dp, top = 4.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-            item(key = card.key) { Card(card, bySession, now, Modifier.animateItem(), onOpen) }
+            item(key = card.key) {
+                Card(card, grouping == Grouping.Session, now, Modifier.animateItem(fadeInSpec = Motion.enter(), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit()), onOpen)
+            }
         }
     }
 }

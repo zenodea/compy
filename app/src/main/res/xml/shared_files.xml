@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The one folder other apps can be handed a file from: pictures of a pane the person chose to share. -->
+<!-- The only folders other apps can be handed a file from: pictures of a pane the person chose to
+     share, and files from a pane's machine they chose to share or open in another app. -->
 <paths>
     <cache-path name="shared" path="shared/" />
+    <cache-path name="files" path="files/" />
 </paths>

@@ -36,6 +36,18 @@ class SavedPaneStoreTest {
     }
 
     @Test
+    fun distinguishesPartialChatsFromCompleteAndLegacyCopiesAfterRestart() {
+        val s = store()
+        val complete = s.save("whole", "", SavedPane.CHAT, byteArrayOf(1))!!
+        // As in older versions the default is not written to the index.
+        assertFalse(File(dir, "index.json").readText().contains("partialChat"))
+        val partial = s.save("recent", "", SavedPane.CHAT, byteArrayOf(2), partialChat = true)!!
+        val again = store().also { it.load() }.list.value.associateBy { it.id }
+        assertFalse(again.getValue(complete.id).partialChat)
+        assertTrue(again.getValue(partial.id).partialChat)
+    }
+
+    @Test
     fun keepsOnlyTheNewestFew() {
         val s = store(maxCount = 3)
         val all = (1..5).map { s.save("pane $it", "", SavedPane.TERMINAL, "x$it".toByteArray())!! }

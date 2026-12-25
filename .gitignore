@@ -10,4 +10,4 @@ captures/
 *.keystore
 *.jks
 keystore.properties
-native-out/
+/native-out

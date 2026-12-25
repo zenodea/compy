@@ -10,27 +10,42 @@ import android.os.SystemClock
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import dev.compy.data.HostIcon
 import dev.compy.data.SavedServer
+import dev.compy.data.moved
 import dev.compy.data.SavedTheme
 import dev.compy.data.Settings
 import dev.compy.data.SettingsStore
 import dev.compy.rex.ConnectionState
+import dev.compy.rex.files.FetchProgress
+import dev.compy.rex.files.keptText
+import dev.compy.rex.files.summary
+import dev.compy.system.DownloadsSink
 import dev.compy.rex.ServerConfig
+import dev.compy.rex.SshAddress
+import dev.compy.rex.SshHostKey
+import dev.compy.rex.SshTunnel
+import dev.compy.system.SshKeys
+import java.util.concurrent.ConcurrentHashMap
 import dev.compy.system.AlertNotifier
 import dev.compy.system.AppIcons
 import dev.compy.system.Shortcuts
 import dev.compy.system.StatusPublisher
 import dev.compy.system.WatchService
 import dev.compy.rex.ServerConnection
-import dev.compy.rex.TerminalColors
+import dev.compy.rex.stream.TerminalColors
 import dev.compy.term.TerminalFonts
+import dev.compy.term.terminalThemeId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -61,7 +76,12 @@ data class Selection(val serverId: String, val sessionId: String)
 /** App-wide state: saved servers, live connections and the current selection. */
 class AppState(private val context: Context) : DefaultLifecycleObserver {
     val store = SettingsStore(context)
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Work started here has no one above it to catch what it throws, and an uncaught exception
+    // ends the whole app. One failed save or widget update is logged and the app carries on.
+    val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, e -> android.util.Log.e("Compy", "Background work failed", e) },
+    )
 
     private val http = OkHttpClient.Builder()
         // Rex's server pings every 120 seconds. Pinging on the same schedule notices a dead server.
@@ -90,6 +110,12 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         },
     )
     val selection: StateFlow<Selection?> = _selection.asStateFlow()
+    internal val unreadWindows = UnreadWindows()
+    @Volatile internal var workspaceShown = false
+
+    // Only the latest tap should take effect when Rex reconnects.
+    internal class FocusRequest(val selection: Selection, val windowId: String?, val blockId: String?)
+    internal val pendingFocus = MutableStateFlow<FocusRequest?>(null)
 
     private val _foreground = MutableStateFlow(false)
     val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
@@ -108,20 +134,27 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
     private val _detachedRequest = MutableStateFlow<String?>(null)
     val detachedRequest: StateFlow<String?> = _detachedRequest.asStateFlow()
 
+    /** Whether the phone is in dark mode, which picks the terminal theme when there is one for each. */
+    val systemDark: StateFlow<Boolean> = dev.compy.term.systemDarkMode(context)
+
     /** Colors for the app's own interface, or null to use wallpaper colors. */
-    val appColors: StateFlow<TerminalColors?> = combine(settings, selection, hostThemeRevision) { s, sel, _ ->
+    val appColors: StateFlow<TerminalColors?> = combine(settings, selection, hostThemeRevision, systemDark) { s, sel, _, dark ->
         if (s.appColors != "host") return@combine null
-        when (s.terminalTheme) {
+        when (s.terminalThemeId(dark)) {
             "rex" -> {
                 val serverId = sel?.serverId ?: _connections.value.keys.firstOrNull()
+                // A host that sets no colors leaves its terminals in the engine's own, white on
+                // black, and the app around them takes those rather than unrelated wallpaper ones.
                 _connections.value[serverId]?.hostTheme?.value ?: serverId?.let { s.hostThemes[it]?.toColors() }
+                    ?: dev.compy.term.Themes.ENGINE_DEFAULT
             }
             "material" -> null
-            else -> dev.compy.ui.TerminalThemes.fixedColors(s.terminalTheme)
+            else -> dev.compy.ui.common.TerminalThemes.fixedColors(s, dark)
         }
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
     val notifier = AlertNotifier(context, this)
+    internal val drafts = PaneDrafts()
 
     /** Panes kept on the phone to read without a connection. */
     val saved = dev.compy.data.SavedPaneStore(java.io.File(context.filesDir, "saved")).also { store ->
@@ -130,6 +163,18 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
 
     private var pauseJob: Job? = null
     private var leftAt = 0L
+
+    // These are above the block that follows, which starts reading the saved servers on another
+    // thread at once. Declared below it, they were not there yet when that thread asked for them.
+
+    /** Compy's own SSH key, which SSH hosts are given the public half of. */
+    val sshKeys = SshKeys(context)
+
+    /** The SSH connection each SSH host's server is reached through, by server. */
+    private val tunnels = ConcurrentHashMap<String, SshTunnel>()
+
+    /** Host keys trusted a moment ago, which saving hasn't caught up with yet. */
+    private val trustedNow = ConcurrentHashMap<String, SshHostKey>()
 
     init {
         scope.launch { servers.collect(::syncConnections) }
@@ -147,6 +192,7 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         }
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
         StatusPublisher(context, this).start()
+        dev.compy.system.ForwardService.follow(context, this)
         scope.launch {
             connections.collectLatest { map ->
                 coroutineScope {
@@ -187,27 +233,58 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         )
     }
 
+    /** The SSH connection behind a server, or null for one reached directly. */
+    fun sshTunnel(serverId: String): SshTunnel? = tunnels[serverId]
+
+    /** Accepts the key an SSH host showed, and tries the host again. */
+    fun trustSshHost(serverId: String) {
+        val tunnel = tunnels[serverId] ?: return
+        val shown = tunnel.untrusted.value?.key ?: return
+        trustedNow[tunnel.address.knownAs] = shown
+        updateSettings { it.copy(sshHostKeys = it.sshHostKeys + (tunnel.address.knownAs to shown.saved)) }
+        tunnel.close()
+        _connections.value[serverId]?.retryNow()
+    }
+
     private fun syncConnections(saved: List<SavedServer>) {
         val current = _connections.value
         val next = saved.associate { s ->
             val existing = current[s.id]
             s.id to if (existing != null && existing.config.url == s.url) {
                 // Only a new address needs a new connection.
-                existing.also { it.rename(s.label) }
+                existing.also { it.rename(s.label, s.icon) }
             } else {
                 existing?.shutdown()
+                tunnels.remove(s.id)?.close()
+                val tunnel = SshAddress.parse(s.url)?.takeIf { SshAddress.isSsh(s.url) }?.let { address ->
+                    SshTunnel(
+                        address,
+                        identity = { sshKeys.pair() },
+                        trusted = { trustedNow[address.knownAs] ?: SshHostKey.ofSaved(settings.value.sshHostKeys[address.knownAs]) },
+                    )
+                }
+                if (tunnel != null) tunnels[s.id] = tunnel
                 ServerConnection(
-                    ServerConfig(s.id, s.url), s.label, http, scope,
+                    // Behind a tunnel every request goes to a stand-in address, and the tunnel's sockets carry it.
+                    ServerConfig(s.id, s.url, if (tunnel != null) SshTunnel.BASE_URL else s.url), s.label,
+                    tunnel?.let { http.newBuilder().socketFactory(it.socketFactory).build() } ?: http, scope,
                     clientLabel = Build.MODEL ?: "Android",
                     clientVersion = BuildConfigVersion,
+                    icon = s.icon,
                 ).also {
                     it.acceptsClipboard = { _foreground.value }
+                    val self = it
+                    it.isMuted = { block -> isMuted(self, block) }
+                    if (!_foreground.value) it.pauseStreams()
                     if (_foreground.value || watching) it.connect()
                 }
             }
         }
-        current.filterKeys { it !in next }.values.forEach { it.shutdown() }
-        _connections.value = next
+        current.filterKeys { it !in next }.forEach { (id, connection) ->
+            connection.shutdown()
+            tunnels.remove(id)?.close()
+        }
+        _connections.value = InOrder(next)
     }
 
     private suspend fun watchHost(c: ServerConnection) = coroutineScope {
@@ -255,21 +332,38 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
 
     /** Opens a specific pane, such as from a notification, once its server is connected. */
     fun openBlock(serverId: String, sessionId: String, blockId: String) {
-        requestOpen(Selection(serverId, sessionId))
-        scope.launch {
-            val connection = _connections.value[serverId] ?: return@launch
-            withTimeoutOrNull(OPEN_TIMEOUT_MS) { connection.state.first { it == ConnectionState.Connected } } ?: return@launch
-            revealPane(connection, sessionId, blockId)
-        }
+        requestOpen(Selection(serverId, sessionId), blockId = blockId)
     }
 
     /** Shows a pane in the open session, however it's currently tucked away. */
-    fun revealPane(connection: ServerConnection, sessionId: String, blockId: String) {
-        scope.launch {
-            if (runCatching { connection.revealBlock(sessionId, blockId) }.getOrDefault(true) == false) {
-                showDetached(sessionId)
+    internal suspend fun revealPane(connection: ServerConnection, sessionId: String, blockId: String) {
+        try {
+            withTimeoutOrNull(OPEN_TIMEOUT_MS) {
+                if (connection.revealBlock(sessionId, blockId)) {
+                    // Don't count the old window as visited while its replacement is on the way.
+                    connection.views.first { it[sessionId]?.activeWindow?.layerOf(blockId) != null }
+                } else {
+                    showDetached(sessionId)
+                }
             }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (connection.state.value == ConnectionState.Connected) notice(e.message ?: "Couldn't open this pane")
         }
+    }
+
+    /** Whether the tab holding a pane is muted, so the pane raises no attention mark, alert or notification. */
+    fun isMuted(connection: ServerConnection, blockId: String): Boolean {
+        val muted = settings.value.mutedTabs
+        if (muted.isEmpty()) return false
+        val window = connection.views.value.values.firstNotNullOfOrNull { it.windowOf(blockId) } ?: return false
+        return window.id in muted
+    }
+
+    fun setTabMuted(connection: ServerConnection, window: dev.compy.rex.WindowView, muted: Boolean) {
+        updateSettings { it.copy(mutedTabs = if (muted) it.mutedTabs + window.id else it.mutedTabs - window.id) }
+        // Marks already raised would otherwise stay until each pane is looked at.
+        if (muted) window.blocks.forEach { connection.clearAttention(it.id) }
     }
 
     fun showDetached(sessionId: String?) {
@@ -284,18 +378,16 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         }
     }
 
-    fun select(selection: Selection?) {
+    fun select(selection: Selection?, windowId: String? = null, blockId: String? = null) {
+        pendingFocus.value = if (selection != null && (windowId != null || blockId != null)) {
+            FocusRequest(selection, windowId, blockId)
+        } else null
         _selection.value = selection
-        remember(selection)
-    }
-
-    private fun remember(selection: Selection?) {
         updateSettings { it.copy(lastServerId = selection?.serverId, lastSessionId = selection?.sessionId) }
     }
 
-    fun requestOpen(selection: Selection) {
-        _selection.value = selection
-        remember(selection)
+    fun requestOpen(selection: Selection, windowId: String? = null, blockId: String? = null) {
+        select(selection, windowId, blockId)
         _openRequests.tryEmit(selection)
     }
 
@@ -319,18 +411,70 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
     }
 
     fun removeServer(id: String) {
+        drafts.forgetServer(id)
         // Through select, so the next launch doesn't reopen a session on a server that's gone.
         if (_selection.value?.serverId == id) select(null)
-        updateSettings { it.copy(hostThemes = it.hostThemes - id) }
+        // Its host's key is forgotten with it, unless another server is on the same host, so a
+        // host whose key changed for good reason can be added again and trusted afresh.
+        val host = tunnels[id]?.address?.knownAs?.takeIf { known -> tunnels.none { (other, t) -> other != id && t.address.knownAs == known } }
+        if (host != null) trustedNow.remove(host)
+        updateSettings { it.copy(hostThemes = it.hostThemes - id, sshHostKeys = if (host != null) it.sshHostKeys - host else it.sshHostKeys) }
         scope.launch { store.updateServers { list -> list.filterNot { it.id == id } } }
     }
 
-    fun renameServer(id: String, label: String) {
-        scope.launch { store.updateServers { list -> list.map { if (it.id == id) it.copy(label = label) else it } } }
+    fun renameServer(id: String, label: String, icon: HostIcon) {
+        scope.launch { store.updateServers { list -> list.map { if (it.id == id) it.copy(label = label, icon = icon.saved) else it } } }
+    }
+
+    /** Moves a server a place up or down the list, which is the order every screen shows them in. */
+    fun moveServer(id: String, down: Boolean) {
+        scope.launch { store.updateServers { list -> list.moved(list.indexOfFirst { it.id == id }, down) } }
     }
 
     fun updateSettings(change: (Settings) -> Settings) {
         scope.launch { store.updateSettings(change) }
+    }
+
+    /** Things to tell the person whichever screen is up, such as how a download ended. */
+    private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val notices: SharedFlow<String> = _notices.asSharedFlow()
+
+    fun notice(text: String) {
+        _notices.tryEmit(text)
+    }
+
+    /** The download under way, or null. One at a time, which keeps its progress to one line. */
+    private val _download = MutableStateFlow<FetchProgress?>(null)
+    val download: StateFlow<FetchProgress?> = _download.asStateFlow()
+    private var downloadJob: Job? = null
+
+    /**
+     * Saves a file, or a folder and everything in it, from a pane's machine to the phone's
+     * Downloads. It runs here and not with a screen, so it carries on while other things are
+     * looked at, and says how it ended as a notice.
+     */
+    fun download(connection: ServerConnection, sessionId: String, blockId: String, path: String) {
+        if (downloadJob?.isActive == true) return notice("A download is already running")
+        _download.value = FetchProgress(path.trimEnd('/').substringAfterLast('/').ifEmpty { path }, folder = false, files = 0, skipped = 0, bytes = 0, total = -1)
+        downloadJob = scope.launch(Dispatchers.IO) {
+            try {
+                val fetched = connection.fetch(sessionId, blockId, path, DownloadsSink(context)) { _download.value = it }
+                notice(fetched.summary())
+            } catch (e: CancellationException) {
+                // What came whole stays, which is worth saying when it's half a folder.
+                notice("Download stopped" + _download.value.keptText())
+                throw e
+            } catch (e: Exception) {
+                val why = e.message?.takeIf { it.isNotBlank() } ?: "Couldn't download that"
+                notice(if (e is dev.compy.rex.RexError && e.code == "no_room") why else why.trimEnd('.') + _download.value.keptText())
+            } finally {
+                _download.value = null
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        downloadJob?.cancel()
     }
 
     /**
@@ -392,4 +536,14 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         const val BuildConfigVersion = dev.compy.BuildConfig.VERSION_NAME
         private const val MAX_CHAT_PANES = 200
     }
+}
+
+/**
+ * The connections in the order the servers are listed. A plain map counts as unchanged when only
+ * its order changes, so moving a server up or down wouldn't show until something else changed.
+ */
+private class InOrder(private val map: Map<String, ServerConnection>) : Map<String, ServerConnection> by map {
+    override fun equals(other: Any?): Boolean = other is InOrder && map == other.map && map.keys.toList() == other.map.keys.toList()
+
+    override fun hashCode(): Int = map.hashCode()
 }

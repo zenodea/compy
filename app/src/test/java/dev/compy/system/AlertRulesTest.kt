@@ -11,6 +11,19 @@ class AlertRulesTest {
     private val now = Instant.parse("2026-11-05T12:00:00Z")
     private fun status(state: String, at: String? = "2026-11-05T11:59:00Z") = ProgramStatus(state, null, "claude", null, updatedAt = at)
 
+    @Test fun retryIsForOneReplyInOnePaneAndOnlyOnce() {
+        val replies = UnsentReplies()
+        val old = replies.save("pane", "first")
+        val token = replies.save("pane", "second")
+        assertEquals(null, replies.take("other", token))
+        assertEquals(null, replies.take("pane", old))
+        assertEquals("second", replies.take("pane", token))
+        assertEquals(null, replies.take("pane", token))
+        val cancelled = replies.save("pane", "third")
+        replies.clear("pane")
+        assertEquals(null, replies.take("pane", cancelled))
+    }
+
     @Test fun onlyBlockedErrorAndDoneAlert() {
         assertEquals(AlertKind.NeedsYou, alertKind(status("blocked")))
         assertEquals(AlertKind.Failed, alertKind(status("error")))

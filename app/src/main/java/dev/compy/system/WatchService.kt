@@ -1,5 +1,7 @@
 package dev.compy.system
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.collectLatest
@@ -76,6 +78,8 @@ class WatchService : Service() {
                     }
                 }
             }
+            // Muting or unmuting a tab changes who is counted.
+            launch { app.settings.map { it.mutedTabs }.distinctUntilChanged().collect { dirty.update { it + 1 } } }
             dirty.debounce(1_500).collect {
                 val notice = AgentSummary.notice(agents(app))
                 if (notice != shown) {

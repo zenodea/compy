@@ -32,13 +32,32 @@ private const val BOUNDS_STEPS = 10_000.0
 
 data class SessionSummary(val id: String, val label: String)
 
+enum class WindowType(val flavor: String, val title: String) {
+    Shell("com.superlogical.terminal.shell", "Terminal"),
+    Browser("com.superlogical.fs.browser", "File browser"),
+    Viewer("com.superlogical.viewer.file", "File viewer"),
+}
+
+internal fun windowTypes(result: JsonElement?): List<WindowType> {
+    val flavors = result.obj()?.get("creators").arr().orEmpty().flatMap { creator ->
+        creator.obj()?.get("flavors").arr().orEmpty().mapNotNull { it.obj()?.get("flavor").str() }
+    }
+    return WindowType.entries.filter { it.flavor in flavors }
+}
+
 data class BlockInfo(
     val id: String,
     val label: String,
     val creator: String,
     val flavor: String,
     val owner: String?,
-)
+    private val terminalUi: Boolean = false,
+) {
+    val windowType get() = WindowType.entries.firstOrNull { it.flavor == flavor }
+    val isShell get() = creator.endsWith(".terminal")
+    // Older sessions omit ui for shells.
+    val hasTerminalUi get() = isShell || terminalUi
+}
 
 sealed interface LayoutNode {
     val rect: FractionRect
@@ -81,6 +100,7 @@ data class WindowView(
     val layers: List<LayerView>,
 ) {
     val blocks: List<BlockInfo> get() = layers.flatMap { it.blocks }
+    val focusedBlock: BlockInfo? get() = if (focusedBlockId == null) blocks.firstOrNull() else blocks.firstOrNull { it.id == focusedBlockId }
 
     /** Blocks that can be seen, leaving out those in minimized floating layers. */
     val shownBlocks: List<BlockInfo> get() = layers.filterNot { it.minimized }.flatMap { it.blocks }
@@ -90,13 +110,16 @@ data class WindowView(
     val minimizedLayers: List<LayerView> get() = layers.filter { it.floating && it.minimized }
 
     fun layerOf(blockId: String): LayerView? = layers.firstOrNull { l -> l.blocks.any { it.id == blockId } }
+    fun isShell(blockId: String?) = layers.any { layer -> layer.blocks.any { it.id == blockId && it.isShell } }
 
     /** The window's label, unless Rex generated it, when the program's own title says more. */
     fun displayTitle(titles: Map<String, String>): String {
         val generated = label.isEmpty() || GENERATED_LABEL.matches(label)
         if (!generated) return label
-        val block = focusedBlockId ?: blocks.firstOrNull()?.id
-        return block?.let { titles[it] } ?: blocks.firstOrNull()?.label?.ifEmpty { null } ?: "Window"
+        val block = focusedBlock ?: blocks.firstOrNull() ?: return "Window"
+        return titles[block.id]?.ifEmpty { null } ?: block.label.ifEmpty { null }
+            ?: block.windowType?.takeUnless { it == WindowType.Shell }?.title
+            ?: "Window"
     }
 
     private companion object {
@@ -113,6 +136,7 @@ data class SessionView(
 ) {
     val activeWindow: WindowView? get() = windows.firstOrNull { it.id == activeWindowId } ?: windows.firstOrNull()
     fun windowOf(blockId: String) = windows.firstOrNull { w -> w.blocks.any { it.id == blockId } }
+    fun isShell(blockId: String) = windows.any { it.isShell(blockId) }
 }
 
 private val VERSION_NAME = Regex("""\d+(\.\d+)+""")
@@ -227,6 +251,10 @@ internal fun parseDetachedBlocks(e: JsonElement?): List<BlockInfo> =
         val block = b.obj() ?: return@mapNotNull null
         // The docs say to treat a placement we don't recognize like detached.
         if (block["placement"].str() == "placed") return@mapNotNull null
+        // The terminal that sets a host up for chat is the app's own, and gone in seconds.
+        if (block["label"].str() == HOST_INSTALL_LABEL) return@mapNotNull null
+        // A tunnel, such as a port forward, has nothing to show as a pane.
+        if (block["creator_name"].str() == "com.superlogical.tunnel") return@mapNotNull null
         parseBlock(block)
     }
 
@@ -236,6 +264,7 @@ private fun parseBlock(block: JsonObject): BlockInfo? = BlockInfo(
     creator = block["creator_name"].str().orEmpty(),
     flavor = block["flavor"].str().orEmpty(),
     owner = block["owner"].str(),
+    terminalUi = block["ui"].arr().orEmpty().any { it.str() == "terminal" },
 )
 
 private fun parseLayer(e: JsonElement?): LayerView? {
@@ -300,6 +329,39 @@ fun shortFolder(pwd: String?): String? {
     return if (path == "/root") "~" else path
 }
 
+/**
+ * A reported directory as a whole path on its host: what a shell reports is a URL such as
+ * `file://host/Users/me/my%20work`, read here without the host and with `%20` and the like turned
+ * back into characters. Null when there is no usable path in it.
+ */
+fun folderPath(pwd: String?): String? {
+    if (pwd.isNullOrBlank()) return null
+    var path: String = pwd
+    if (path.startsWith("file://")) {
+        path = path.removePrefix("file://")
+        if ('/' !in path) return null
+        path = path.substring(path.indexOf('/'))
+        path = runCatching { java.net.URLDecoder.decode(path.replace("+", "%2B"), "UTF-8") }.getOrDefault(path)
+    }
+    return path.takeIf { it.startsWith("/") }
+}
+
+/** One entry of a folder on a host. */
+data class DirEntry(val name: String, val isFile: Boolean)
+
+/** A folder on a host: its whole path, and its folders ahead of its files, each in name order. */
+data class DirListing(val path: String, val entries: List<DirEntry>)
+
+internal fun parseDirListing(e: JsonElement?): DirListing? {
+    val o = e.obj() ?: return null
+    val path = o["path"].str()?.takeIf { it.isNotEmpty() } ?: return null
+    val entries = o["entries"].arr().orEmpty().mapNotNull { entry ->
+        val item = entry.obj() ?: return@mapNotNull null
+        DirEntry(item["name"].str() ?: return@mapNotNull null, item["file"].bool() == true)
+    }
+    return DirListing(path, entries.sortedWith(compareBy<DirEntry> { it.isFile }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }))
+}
+
 /** The last part of a reported directory, from a file:// URL or a plain path. */
 fun folderName(pwd: String?): String? {
     if (pwd.isNullOrBlank()) return null
@@ -324,9 +386,18 @@ data class RexAction(
     val needsArguments: Boolean,
 )
 
-data class RexBinding(val keys: List<String>, val action: String, val args: JsonElement?)
+/** Keys bound to an action. [mode] is the key mode it belongs to, or null for one that applies everywhere. */
+data class RexBinding(val keys: List<String>, val action: String, val args: JsonElement?, val mode: String? = null)
 
-data class RexKeymap(val actions: List<RexAction>, val bindings: List<RexBinding>)
+/**
+ * What a server says its keys do. [bindings] are the ones that apply everywhere, which the
+ * command palette lists beside its actions; [keys] is every binding, those inside modes too,
+ * for a keyboard to act on.
+ */
+data class RexKeymap(val actions: List<RexAction>, val bindings: List<RexBinding>, val keys: List<RexBinding> = bindings) {
+    /** Whether an action is one the server's Lua runs, and so the server's to carry out whatever its name. */
+    fun isLua(action: String): Boolean = actions.any { it.name == action && !it.isBlockAction }
+}
 
 internal fun parseKeymap(e: JsonElement?): RexKeymap {
     val o = e.obj()
@@ -346,15 +417,15 @@ internal fun parseKeymap(e: JsonElement?): RexKeymap {
             needsArguments = action["args"].obj()?.get("required").arr()?.isNotEmpty() == true,
         )
     }
-    val bindings = o?.get("bindings").arr().orEmpty().mapNotNull { b ->
+    val keys = o?.get("bindings").arr().orEmpty().mapNotNull { b ->
         val binding = b.obj() ?: return@mapNotNull null
-        // A binding in a mode only applies inside that mode, so it isn't a general command.
-        if (binding["mode"].str() != null) return@mapNotNull null
         RexBinding(
             keys = binding["keys"].arr().orEmpty().mapNotNull { it.str() },
             action = binding["action"].str() ?: return@mapNotNull null,
             args = binding["args"]?.takeIf { it !is JsonNull },
+            mode = binding["mode"].str(),
         )
     }
-    return RexKeymap(actions, bindings)
+    // A binding in a mode only applies inside that mode, so it isn't a general command.
+    return RexKeymap(actions, keys.filter { it.mode == null }, keys)
 }

@@ -60,9 +60,26 @@ internal object BoxDrawing {
         in 0x2500..0x257F -> cp in table || cp in 0x256D..0x2573
         in 0x2580..0x259F -> true
         in 0x2800..0x28FF -> true
-        in 0xE0B0..0xE0B3 -> true
+        in 0xE0B0..0xE0BF -> true
+        in 0x1FB00..0x1FB3B -> true
         else -> false
     }
+
+    /**
+     * Which sixths of its cell a sextant fills, for U+1FB00 to U+1FB3B: bit 0 the upper left,
+     * 1 the upper right, 2 the middle left, 3 the middle right, 4 the lower left and 5 the lower
+     * right. Unicode numbers them by this pattern, and leaves out the two that are already the
+     * left and right half blocks.
+     */
+    internal fun sextantBits(cp: Int): Int {
+        var bits = cp - 0x1FB00 + 1
+        if (bits >= LEFT_HALF) bits++
+        if (bits >= RIGHT_HALF) bits++
+        return bits
+    }
+
+    private const val LEFT_HALF = 0b010101
+    private const val RIGHT_HALF = 0b101010
 
     // Straight edges are filled without smoothing, so they land on whole pixels and neighbouring
     // cells join with no seam. Curves and slopes are smoothed.
@@ -80,7 +97,8 @@ internal object BoxDrawing {
             in 0x2571..0x2573 -> diagonal(canvas, cp, x, y, w, h, thin)
             in 0x2580..0x259F -> block(canvas, cp, x, y, w, h)
             in 0x2800..0x28FF -> braille(canvas, cp, x, y, w, h)
-            in 0xE0B0..0xE0B3 -> powerline(canvas, cp, x, y, w, h, thin)
+            in 0xE0B0..0xE0BF -> powerline(canvas, cp, x, y, w, h, thin)
+            in 0x1FB00..0x1FB3B -> sextant(canvas, cp, x, y, w, h)
             else -> {
                 val dashes = dashCount(cp)
                 val segs = table[cp] ?: return
@@ -288,6 +306,33 @@ internal object BoxDrawing {
         }
     }
 
+    /**
+     * Sextants: the cell as two columns of three, which programs draw pictures and charts with.
+     * Each sixth ends on the same whole pixels as its neighbours, so a picture has no gaps.
+     */
+    private fun sextant(canvas: Canvas, cp: Int, x: Float, y: Float, w: Float, h: Float) {
+        val bits = sextantBits(cp)
+        val middle = x + Math.round(w / 2f)
+        val first = y + Math.round(h / 3f)
+        val second = y + Math.round(h * 2f / 3f)
+        for (i in 0 until 6) {
+            if (bits and (1 shl i) == 0) continue
+            val left = if (i % 2 == 0) x else middle
+            val right = if (i % 2 == 0) middle else x + w
+            val top = when (i / 2) {
+                0 -> y
+                1 -> first
+                else -> second
+            }
+            val bottom = when (i / 2) {
+                0 -> first
+                1 -> second
+                else -> y + h
+            }
+            canvas.drawRect(left, top, right, bottom, fill)
+        }
+    }
+
     /** For U+2596 to U+259F, which quarters are filled: 8 upper left, 4 upper right, 2 lower left, 1 lower right. */
     private val QUARTERS = intArrayOf(2, 1, 8, 8 or 2 or 1, 8 or 1, 8 or 4 or 2, 8 or 4 or 1, 4, 4 or 2, 4 or 2 or 1)
 
@@ -311,21 +356,62 @@ internal object BoxDrawing {
         }
     }
 
-    /** The arrows that end a prompt's or status line's segments, filling the cell's whole height. */
+    /**
+     * The shapes that end a prompt's or status line's segments: arrows, half circles and corner
+     * triangles, each filled or as a line. A font draws them at the size of its own glyph box,
+     * which rarely fills the cell; drawn here they reach the cell's edges, so segments join.
+     */
     private fun powerline(canvas: Canvas, cp: Int, x: Float, y: Float, w: Float, h: Float, thin: Float) {
-        val pointsRight = cp == 0xE0B0 || cp == 0xE0B1
-        val base = if (pointsRight) x else x + w
-        val tip = if (pointsRight) x + w else x
         path.rewind()
-        path.moveTo(base, y)
-        path.lineTo(tip, y + h / 2)
-        path.lineTo(base, y + h)
-        if (cp == 0xE0B0 || cp == 0xE0B2) {
-            path.close()
-            smooth.style = Paint.Style.FILL
-        } else {
-            stroke(thin)
-        }
+        val filled = powerlineShape(path, cp, x, y, w, h)
+        if (filled) smooth.style = Paint.Style.FILL else stroke(thin)
         canvas.drawPath(path, smooth)
+    }
+
+    /** Puts the outline of a Powerline separator in [into], and says whether it is to be filled or drawn as a line. */
+    internal fun powerlineShape(into: Path, cp: Int, x: Float, y: Float, w: Float, h: Float): Boolean {
+        val r = x + w
+        val b = y + h
+        when (cp) {
+            // Arrows: the flat side on the edge they point away from.
+            0xE0B0, 0xE0B1, 0xE0B2, 0xE0B3 -> {
+                val pointsRight = cp == 0xE0B0 || cp == 0xE0B1
+                val base = if (pointsRight) x else r
+                into.moveTo(base, y)
+                into.lineTo(if (pointsRight) r else x, y + h / 2)
+                into.lineTo(base, b)
+                if (cp == 0xE0B0 || cp == 0xE0B2) into.close()
+            }
+            // Half circles, as wide as the cell and as tall, bulging the way they point.
+            0xE0B4, 0xE0B5 -> {
+                into.arcTo(x - w, y, r, b, -90f, 180f, true)
+                if (cp == 0xE0B4) into.close()
+            }
+            0xE0B6, 0xE0B7 -> {
+                into.arcTo(x, y, r + w, b, 90f, 180f, true)
+                if (cp == 0xE0B6) into.close()
+            }
+            // Triangles that fill the half of the cell on one side of a diagonal.
+            0xE0B8 -> into.triangle(x, y, x, b, r, b)
+            0xE0BA -> into.triangle(r, y, r, b, x, b)
+            0xE0BC -> into.triangle(x, y, r, y, x, b)
+            0xE0BE -> into.triangle(x, y, r, y, r, b)
+            // The lines along those diagonals: two fall to the right, two rise.
+            else -> {
+                val rises = cp == 0xE0BB || cp == 0xE0BD
+                into.moveTo(if (rises) r else x, y)
+                into.lineTo(if (rises) x else r, b)
+            }
+        }
+        return cp in FILLED_POWERLINE
+    }
+
+    private val FILLED_POWERLINE = setOf(0xE0B0, 0xE0B2, 0xE0B4, 0xE0B6, 0xE0B8, 0xE0BA, 0xE0BC, 0xE0BE)
+
+    private fun Path.triangle(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float) {
+        moveTo(ax, ay)
+        lineTo(bx, by)
+        lineTo(cx, cy)
+        close()
     }
 }

@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.key
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import dev.compy.system.batteryExemptionIntent
 import dev.compy.system.isIgnoringBatteryOptimizations
 import androidx.compose.animation.core.Animatable
@@ -20,11 +21,6 @@ import kotlinx.coroutines.CancellationException
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +48,8 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -67,7 +65,22 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.AppState
+import dev.compy.rex.ClientPrompt
+import dev.compy.rex.ServerConnection
 import kotlinx.coroutines.launch
+import dev.compy.ui.common.DownloadCard
+import dev.compy.ui.common.EmptyState
+import dev.compy.ui.common.LocalHaptics
+import dev.compy.ui.common.LocalSnackbarLift
+import dev.compy.ui.common.Motion
+import dev.compy.ui.common.SnackbarLift
+import dev.compy.ui.common.aboveWorkspaceBars
+import dev.compy.ui.common.offerUndo
+import dev.compy.ui.common.rememberHaptics
+import dev.compy.ui.settings.SettingsScreen
+import dev.compy.ui.settings.ThemePickerHost
+import dev.compy.ui.workspace.PromptSheet
+import dev.compy.ui.workspace.Workspace
 
 private enum class Screen { Main, Board, Saved, Settings, AddServer }
 
@@ -110,12 +123,25 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
         }
     }
     val current = if (servers.isEmpty()) Screen.AddServer else screen
+    LaunchedEffect(Unit) { app.notices.collect { showMessage(it) } }
 
     val connections by app.connections.collectAsStateWithLifecycle()
     val alertHost = remember { SnackbarHostState() }
     val compact = LocalConfiguration.current.screenWidthDp < COMPACT_BELOW_DP
     // Whether the selected session's panes are what's on screen: not Settings, nor the list on a phone.
-    val workspaceShown = rememberUpdated(current == Screen.Main && !(compact && showList))
+    val workspaceShown = current == Screen.Main && !(compact && showList)
+    DisposableEffect(app, workspaceShown) {
+        app.workspaceShown = workspaceShown
+        onDispose { app.workspaceShown = false }
+    }
+    // Notifications and shortcuts can arrive on any screen, or before unlock.
+    LaunchedEffect(app) {
+        app.openRequests.collect {
+            screen = Screen.Main
+            showList = false
+            app.openRequestHandled()
+        }
+    }
     // Tell people when something elsewhere needs them, unless they're already looking at it.
     // Watched here, above every screen, so an alert raised while Settings is open isn't lost.
     connections.values.forEach { c ->
@@ -124,68 +150,90 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
                 c.alerts.collect { alert ->
                     val selected = app.selection.value
                     val window = c.views.value[alert.sessionId]?.activeWindow
-                    val focused = workspaceShown.value && app.foreground.value &&
+                    val focused = app.workspaceShown && app.foreground.value &&
                         selected?.serverId == alert.serverId && selected.sessionId == alert.sessionId &&
                         window?.focusedBlockId == alert.blockId && window.layerOf(alert.blockId)?.minimized != true
                     if (alert.always || !focused) {
                         scope.launch {
                             val result = alertHost.showSnackbar(alert.text, actionLabel = if (focused) null else "Open", duration = SnackbarDuration.Short)
                             if (result == SnackbarResult.ActionPerformed) {
-                                screen = Screen.Main
-                                app.requestOpen(dev.compy.Selection(alert.serverId, alert.sessionId))
-                                app.revealPane(c, alert.sessionId, alert.blockId)
+                                app.openBlock(alert.serverId, alert.sessionId, alert.blockId)
                             }
                         }
                     }
                 }
             }
+            LaunchedEffect(c) { c.undo.closed.collect { closed -> scope.launch { offerUndo(app, c, closed, snackbars, showMessage) } } }
         }
     }
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        AnimatedContent(
-            current,
-            transitionSpec = {
-                // Going deeper slides in from the right, and going back reverses it.
-                val forward = targetState.ordinal > initialState.ordinal
-                val direction = if (forward) 1 else -1
-                (slideInHorizontally(motion()) { direction * it / 4 } + fadeIn(motion(MOTION_SHORT))) togetherWith
-                    (slideOutHorizontally(motion()) { -direction * it / 8 } + fadeOut(motion(MOTION_SHORT)))
-            },
-            label = "screen",
-        ) { shown ->
-            when (shown) {
-                Screen.AddServer -> AddServerScreen(
-                    app,
-                    canGoBack = servers.isNotEmpty(),
-                    onDone = { screen = Screen.Main },
-                )
-                Screen.Settings -> SettingsScreen(app, onBack = { screen = Screen.Main })
-                Screen.Saved -> SavedPanes(app, onBack = { screen = Screen.Main })
-                Screen.Board -> AgentBoard(
-                    app,
-                    onBack = { screen = Screen.Main },
-                    onOpened = {
-                        showList = false
-                        screen = Screen.Main
-                    },
-                )
-                Screen.Main -> MainLayout(
-                    app,
-                    showList = showList,
-                    onShowList = { showList = it },
-                    sidebarOpen = sidebarOpen,
-                    onSidebarOpen = { sidebarOpen = it },
-                    onOpenSettings = { screen = Screen.Settings },
-                    onOpenBoard = { screen = Screen.Board },
-                    onOpenSaved = { screen = Screen.Saved },
-                    onAddServer = { screen = Screen.AddServer },
-                    onMessage = showMessage,
-                )
+    // One source of haptics for every screen, so one setting turns them all off.
+    val snackbarLift = remember { SnackbarLift() }
+    CompositionLocalProvider(LocalHaptics provides rememberHaptics(settings.haptics), LocalSnackbarLift provides snackbarLift) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            val slide = with(LocalDensity.current) { 30.dp.roundToPx() }
+            AnimatedContent(
+                current,
+                transitionSpec = {
+                    // Going deeper slides in from the right, and going back reverses it. The old
+                    // screen is gone before the new one shows, so the two never mix.
+                    Motion.sharedAxisX(forward = targetState.ordinal > initialState.ordinal, slidePx = slide)
+                },
+                label = "screen",
+            ) { shown ->
+                when (shown) {
+                    Screen.AddServer -> AddServerScreen(
+                        app,
+                        canGoBack = servers.isNotEmpty(),
+                        onDone = { screen = Screen.Main },
+                    )
+                    Screen.Settings -> SettingsScreen(app, onBack = { screen = Screen.Main })
+                    Screen.Saved -> SavedPanes(app, onBack = { screen = Screen.Main })
+                    Screen.Board -> AgentBoard(
+                        app,
+                        onBack = { screen = Screen.Main },
+                        onOpened = {
+                            showList = false
+                            screen = Screen.Main
+                        },
+                    )
+                    Screen.Main -> MainLayout(
+                        app,
+                        showList = showList,
+                        onShowList = { showList = it },
+                        sidebarOpen = sidebarOpen,
+                        onSidebarOpen = { sidebarOpen = it },
+                        onOpenSettings = { screen = Screen.Settings },
+                        onOpenBoard = { screen = Screen.Board },
+                        onOpenSaved = { screen = Screen.Saved },
+                        onAddServer = { screen = Screen.AddServer },
+                        onMessage = showMessage,
+                    )
+                }
+            }
+            // A download's progress, with a way to stop it, over whichever screen is up, and
+            // messages just above it.
+            Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().aboveWorkspaceBars(snackbarLift)) {
+                SnackbarHost(snackbars) { Snackbar(it) }
+                DownloadCard(app, Modifier.padding(bottom = 6.dp))
+            }
+            SnackbarHost(alertHost, Modifier.align(Alignment.TopCenter).statusBarsPadding()) { Snackbar(it) }
+            // A question a Rex action asks, over whichever screen is up. One at a time: the next
+            // server's shows once this one is answered.
+            var asking: Pair<ServerConnection, ClientPrompt>? = null
+            connections.values.forEach { c ->
+                key(c.config.id) {
+                    val asked by c.prompt.collectAsStateWithLifecycle()
+                    if (asking == null) asked?.let { asking = c to it }
+                }
+            }
+            asking?.let { (connection, prompt) ->
+                key(connection.config.id, prompt.callId) {
+                    PromptSheet(prompt, connection.label.collectAsStateWithLifecycle().value) { connection.answerPrompt(prompt, it) }
+                }
             }
         }
-        SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { Snackbar(it) }
-        SnackbarHost(alertHost, Modifier.align(Alignment.TopCenter).statusBarsPadding()) { Snackbar(it) }
     }
+    ThemePickerHost(app)
 }
 
 @Composable
@@ -208,23 +256,36 @@ private fun MainLayout(
     val alertScope = rememberCoroutineScope()
 
     // The session may be ended from another device while it's open here.
-    if (connection != null && sessionId != null) {
+    if (connection != null && sessionId != null) key(connection) {
+        // Start with this host's values, never the previous host's last session list.
         val sessions by connection.sessions.collectAsStateWithLifecycle()
         val state by connection.state.collectAsStateWithLifecycle()
+        // Its name is kept, to say which one went once it's no longer listed.
+        val label = remember(connection, sessionId) { arrayOfNulls<String>(1) }
+        sessions.firstOrNull { it.id == sessionId }?.let { label[0] = it.label }
+        // Closed here, its Undo snackbar already says so.
+        var closedHereAt by remember(connection, sessionId) { mutableStateOf(0L) }
+        LaunchedEffect(connection, sessionId) {
+            connection.undo.closed.collect { if (it.sessionId == sessionId) closedHereAt = android.os.SystemClock.elapsedRealtime() }
+        }
         LaunchedEffect(sessions, state, sessionId) {
-            if (state == dev.compy.rex.ConnectionState.Connected && sessions.none { it.id == sessionId }) app.select(null)
+            if (state == dev.compy.rex.ConnectionState.Connected && sessions.none { it.id == sessionId } &&
+                app.selection.value == dev.compy.Selection(connection.config.id, sessionId)
+            ) {
+                // Otherwise the list just appears, with nothing to say why the session went.
+                if (android.os.SystemClock.elapsedRealtime() - closedHereAt > 10_000) {
+                    onMessage(label[0]?.let { "Session “$it” has ended" } ?: "This session has ended")
+                }
+                app.select(null)
+            }
         }
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxWidth < COMPACT_BELOW_DP.dp
         val sidebarWidth = if (maxWidth < 840.dp) 280.dp else 320.dp
-        LaunchedEffect(Unit) {
-            app.openRequests.collect {
-                onShowList(false)
-                // Handled once. Otherwise coming back from Settings replays it and leaves the list.
-                app.openRequestHandled()
-            }
+        LaunchedEffect(compact, showList) {
+            if (compact && showList) app.unreadWindows.leave()
         }
         LaunchedEffect(sessionId) { if (sessionId == null) onShowList(true) }
         if (compact) {
@@ -237,10 +298,11 @@ private fun MainLayout(
                 shownSession = sessionId
             }
             // 1 shows the workspace and 0 the session list. The back gesture drives it directly.
+            // Tweens, not springs: a spring past 0 or 1 would drop the list or the workspace for a frame.
             val position = remember { Animatable(if (inWorkspace) 1f else 0f) }
             var gesturing by remember { mutableStateOf(false) }
             LaunchedEffect(inWorkspace) {
-                if (!gesturing) position.animateTo(if (inWorkspace) 1f else 0f, motion(MOTION_LONG))
+                if (!gesturing) position.animateTo(if (inWorkspace) 1f else 0f, Motion.enter(Motion.LONG))
             }
             PredictiveBackHandler(enabled = inWorkspace) { progress ->
                 gesturing = true
@@ -253,7 +315,7 @@ private fun MainLayout(
                     onShowList(true)
                 } catch (e: CancellationException) {
                     gesturing = false
-                    if (!committed) alertScope.launch { position.animateTo(1f, motion(MOTION_MEDIUM)) }
+                    if (!committed) alertScope.launch { position.animateTo(1f, Motion.move()) }
                     throw e
                 }
             }
@@ -294,7 +356,15 @@ private fun MainLayout(
                 ) {
                     // Keyed, so nothing a workspace remembers or a gesture captured outlives its session.
                     key(workspaceConnection, workspaceSession) {
-                        Workspace(app, workspaceConnection, workspaceSession, compact = true, onShowSidebar = { onShowList(true) }, onOpenSaved = onOpenSaved, onMessage = onMessage)
+                        Workspace(
+                            app, workspaceConnection, workspaceSession, compact = true, visible = inWorkspace,
+                            onShowSidebar = { onShowList(true) },
+                            onOpenSaved = onOpenSaved,
+                            onOpenSettings = onOpenSettings,
+                            onOpenBoard = onOpenBoard,
+                            onAddServer = onAddServer,
+                            onMessage = onMessage,
+                        )
                     }
                 }
             }
@@ -302,7 +372,7 @@ private fun MainLayout(
             // One value drives both sides, so the sidebar's edge and the workspace stay locked
             // together. It's read only while placing them, so nothing recomposes as it moves.
             val open = remember { Animatable(if (sidebarOpen) 1f else 0f) }
-            LaunchedEffect(sidebarOpen) { open.animateTo(if (sidebarOpen) 1f else 0f, motion(MOTION_LONG)) }
+            LaunchedEffect(sidebarOpen) { open.animateTo(if (sidebarOpen) 1f else 0f, Motion.enter(Motion.LONG)) }
             val sidebarShown by remember { derivedStateOf { open.value > 0f } }
             Box(Modifier.fillMaxSize()) {
                 if (sidebarShown) {
@@ -342,11 +412,15 @@ private fun MainLayout(
                                 layoutMoving = open.isRunning,
                                 onShowSidebar = { onSidebarOpen(true) },
                                 onOpenSaved = onOpenSaved,
+                                onToggleSidebar = { onSidebarOpen(!sidebarOpen) },
+                                onOpenSettings = onOpenSettings,
+                                onOpenBoard = onOpenBoard,
+                                onAddServer = onAddServer,
                                 onMessage = onMessage,
                             )
                         }
                     } else {
-                        EmptyWorkspace()
+                        EmptyWorkspace(app, onShowSidebar = { onSidebarOpen(true) }, sidebarOpen = sidebarOpen, onMessage = onMessage)
                     }
                 }
             }
@@ -354,18 +428,44 @@ private fun MainLayout(
     }
 }
 
+/** Beside the session list on a wide screen, before a window is chosen. */
 @Composable
-private fun EmptyWorkspace() {
-    Column(
-        Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(Icons.Rounded.Terminal, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(
-            "Choose a window to open it here",
-            Modifier.padding(top = 12.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun EmptyWorkspace(app: AppState, onShowSidebar: () -> Unit, sidebarOpen: Boolean, onMessage: (String) -> Unit) {
+    val connections by app.connections.collectAsStateWithLifecycle()
+    val states = connections.values.map { it to it.state.collectAsStateWithLifecycle().value }
+    val connected = states.firstOrNull { it.second == dev.compy.rex.ConnectionState.Connected }?.first
+    val scope = rememberCoroutineScope()
+    when {
+        // The list is hidden, so the way back to it is the next step.
+        !sidebarOpen -> EmptyState(
+            Icons.Rounded.Terminal,
+            "No window open",
+            "Your sessions are in the list, hidden for now.",
+            action = "Show sessions",
+            onAction = onShowSidebar,
+        )
+        connected == null -> EmptyState(
+            Icons.Rounded.Terminal,
+            "No window open",
+            "Choose a window in the list once a server is connected.",
+        )
+        else -> EmptyState(
+            Icons.Rounded.Terminal,
+            "No window open",
+            "Choose a window in the list, or start a session to open one here.",
+            action = "New session",
+            onAction = {
+                scope.launch {
+                    try {
+                        val id = connected.createSession(null) ?: return@launch
+                        app.select(dev.compy.Selection(connected.config.id, id))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        onMessage(e.message ?: "Couldn't start a session")
+                    }
+                }
+            },
         )
     }
 }

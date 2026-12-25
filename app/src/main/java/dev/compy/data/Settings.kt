@@ -21,12 +21,45 @@ enum class SizeMode {
     Keep,
 }
 
+/** The picture a host goes by. The same twelve as Renux, saved under the same names in lower case. */
+enum class HostIcon(val label: String) {
+    Laptop("Laptop"),
+    Desktop("Desktop"),
+    Server("Server"),
+    Cloud("Cloud"),
+    Storage("Storage"),
+    Board("Dev board"),
+    Router("Router"),
+    Phone("Phone"),
+    Home("Home"),
+    Work("Work"),
+    Game("Gaming"),
+    Lab("Lab");
+
+    val saved: String get() = name.lowercase()
+
+    companion object {
+        /** A host with no icon chosen is a server, as every host a phone reaches is another machine. */
+        fun of(saved: String?): HostIcon = entries.firstOrNull { it.saved == saved } ?: Server
+    }
+}
+
+/** What the agent board's cards are listed under. */
+enum class Grouping { None, Session, Host }
+
 @Serializable
-data class SavedServer(val id: String, val label: String, val url: String)
+data class SavedServer(val id: String, val label: String, val url: String, /** A [HostIcon]'s saved name, or null for the usual one. */ val icon: String? = null)
+
+/** The list with one of its entries a place earlier or later, or as it was when that place doesn't exist. */
+fun <T> List<T>.moved(index: Int, forward: Boolean): List<T> {
+    val to = if (forward) index + 1 else index - 1
+    if (index !in indices || to !in indices) return this
+    return toMutableList().also { it.add(to, it.removeAt(index)) }
+}
 
 @Serializable
 data class KeyDef(
-    /** One of `key`, `sticky`, `text`, `paste`, `composer`, `keyboard`. */
+    /** One of `key`, `sticky`, `text`, `paste`, `composer`, `keyboard`, `insert`. */
     val kind: String,
     val label: String,
     val icon: String? = null,
@@ -45,9 +78,11 @@ data class SavedTheme(val foreground: Int, val background: Int, val cursor: Int,
 
 @Serializable
 data class Settings(
-    /** "host" colors the app from the Rex host's theme; "wallpaper" uses Material You. */
+    /** Match the terminal ("host"), use "wallpaper" or "compy", or pin a built-in or imported palette. */
     val appColors: String = "host",
     val hostThemes: Map<String, SavedTheme> = emptyMap(),
+    /** The key each SSH host was trusted with, by the name OpenSSH would know the host as. */
+    val sshHostKeys: Map<String, String> = emptyMap(),
     val themeMode: String = "system",
     val dynamicColor: Boolean = true,
     val amoled: Boolean = false,
@@ -64,7 +99,7 @@ data class Settings(
     val lineHeight: Float = 1f,
     /** Extra room between letters, in dp. */
     val letterSpacing: Float = 0f,
-    /** `program` follows what runs in the terminal; otherwise `block`, `bar` or `underline`. */
+    /** The cursor until a program asks for another: `block`, `bar` or `underline`. `program`, the old default, is a block. */
     val cursorStyle: String = "program",
     val cursorBlink: Boolean = true,
     /** Thickness of a bar or underline cursor, in dp. */
@@ -74,8 +109,10 @@ data class Settings(
     val tapMovesCursor: Boolean = true,
     /** Ask before pasting several lines into a program that would run each as it arrives. */
     val pasteWarning: Boolean = true,
-    /** The agent board lists each column's cards under the names of their sessions. */
+    /** How the agent board grouped its cards before it could group by host. Read through [boardGroup]. */
     val boardBySession: Boolean = false,
+    /** The agent board lists each column's cards under the names of their sessions or hosts. Null until chosen. */
+    val boardGrouping: Grouping? = null,
     /** Agent panes last seen as a chat rather than a terminal, by block. */
     val chatPanes: Set<String> = emptySet(),
     /** Keep the screen on while an agent in a pane on screen is working. */
@@ -84,11 +121,17 @@ data class Settings(
     val composerHistory: List<String> = emptyList(),
     /** Messages saved in the composer to use again. */
     val snippets: List<String> = emptyList(),
+    /** Folders gone to with Go to Directory, newest first, to go to again. */
+    val recentFolders: List<String> = emptyList(),
+    /** The command that opens a file in an editor on the host, from a file's preview. */
+    val editorCommand: String = "nvim",
     val biometricLock: Boolean = true,
     val blockScreenshots: Boolean = false,
     val keyBarPages: List<List<KeyDef>> = DefaultKeyBar.pages,
     val sizeModes: Map<String, SizeMode> = emptyMap(),
     val collapsedSessions: Set<String> = emptySet(),
+    /** Sessions shown one pane at a time, each filling the screen. Only Compy sees this. */
+    val zoomedSessions: Set<String> = emptySet(),
     val activityMode: Boolean = false,
     val composerSendsEnter: Boolean = true,
     /** Stay connected in the background and notify when an agent needs attention. */
@@ -97,10 +140,34 @@ data class Settings(
     val askedBatteryExemption: Boolean = false,
     val lastServerId: String? = null,
     val lastSessionId: String? = null,
+    /** A tap on a terminal never brings up the keyboard; the keyboard button does. */
+    val openKeyboardManually: Boolean = false,
+    /** The keyboard comes back up on returning to a terminal. */
+    val keepKeyboardOpen: Boolean = false,
+    /** Windows whose panes raise no attention marks, alerts or notifications here, by window. */
+    val mutedTabs: Set<String> = emptySet(),
+    /** Small vibrations on keys, switches, drags and the like. */
+    val haptics: Boolean = true,
+    /** The terminal theme while the phone is light, used when [terminalThemeFollowsSystem]. [terminalTheme] is the dark one then. */
+    val terminalThemeLight: String = "rex",
+    val terminalThemeFollowsSystem: Boolean = false,
+    /** Themes imported from Ghostty or iTerm files, newest last. */
+    val importedThemes: List<dev.compy.term.ImportedTheme> = emptyList(),
+    /** How long a blinking cursor stays shown, and then hidden, in milliseconds. */
+    val cursorBlinkMs: Int = 530,
+    /** Send large photos as smaller copies, which is plenty for an agent to read. */
+    val shrinkPhotos: Boolean = false,
+    /** Offer a screenshot taken in the last few minutes where photos are added. Needs the photos permission. */
+    val suggestScreenshots: Boolean = false,
 )
+
+/** How the agent board groups its cards, which an older build saved as only whether it grouped by session. */
+val Settings.boardGroup: Grouping get() = boardGrouping ?: if (boardBySession) Grouping.Session else Grouping.None
 
 /** The most entries kept of anything remembered per pane, session or server. */
 const val MAX_REMEMBERED = 200
+
+const val MAX_RECENT_FOLDERS = 12
 
 private fun <K, V> Map<K, V>.newest(limit: Int): Map<K, V> = if (size <= limit) this else entries.drop(size - limit).associate { it.toPair() }
 private fun <T> Set<T>.newest(limit: Int): Set<T> = if (size <= limit) this else drop(size - limit).toSet()
@@ -111,17 +178,21 @@ private fun <T> Set<T>.newest(limit: Int): Set<T> = if (size <= limit) this else
  * remembered about the ones long gone would otherwise stay in the settings file for good.
  */
 fun Settings.bounded(): Settings {
-    val over = sizeModes.size > MAX_REMEMBERED || collapsedSessions.size > MAX_REMEMBERED || paneFontSizes.size > MAX_REMEMBERED ||
-        chatPanes.size > MAX_REMEMBERED || hostThemes.size > MAX_REMEMBERED || composerHistory.size > 30 || snippets.size > 50
+    val over = sizeModes.size > MAX_REMEMBERED || collapsedSessions.size > MAX_REMEMBERED || zoomedSessions.size > MAX_REMEMBERED || paneFontSizes.size > MAX_REMEMBERED ||
+        chatPanes.size > MAX_REMEMBERED || hostThemes.size > MAX_REMEMBERED || composerHistory.size > 30 || snippets.size > 50 ||
+        recentFolders.size > MAX_RECENT_FOLDERS || mutedTabs.size > MAX_REMEMBERED
     if (!over) return this
     return copy(
         sizeModes = sizeModes.newest(MAX_REMEMBERED),
         collapsedSessions = collapsedSessions.newest(MAX_REMEMBERED),
+        zoomedSessions = zoomedSessions.newest(MAX_REMEMBERED),
         paneFontSizes = paneFontSizes.newest(MAX_REMEMBERED),
         chatPanes = chatPanes.newest(MAX_REMEMBERED),
         hostThemes = hostThemes.newest(MAX_REMEMBERED),
         composerHistory = composerHistory.take(30),
         snippets = snippets.take(50),
+        mutedTabs = mutedTabs.newest(MAX_REMEMBERED),
+        recentFolders = recentFolders.take(MAX_RECENT_FOLDERS),
     )
 }
 
@@ -155,6 +226,7 @@ object DefaultKeyBar {
         KeyDef("key", "⇧⇥", key = "tab", mods = "shift"),
         KeyDef("prompt", "Previous prompt", icon = "prompt-up", key = "-1"),
         KeyDef("prompt", "Next prompt", icon = "prompt-down", key = "1"),
+        KeyDef("insert", "Attach", icon = "attach"),
     )
 
     /** A plain name and group for a key, shown in the editor. */
@@ -168,6 +240,7 @@ object DefaultKeyBar {
         "del" -> Info("Delete", "Essentials")
         "Paste" -> Info("Paste", "Essentials")
         "Compose" -> Info("Compose", "Essentials")
+        "Attach" -> Info("Photo or file", "Essentials")
         "ctrl" -> Info("Control (latches)", "Modifiers")
         "opt" -> Info("Option (latches)", "Modifiers")
         "shift" -> Info("Shift (latches)", "Modifiers")
@@ -203,7 +276,12 @@ object DefaultKeyBar {
     )
 }
 
-private val Context.store: DataStore<Preferences> by preferencesDataStore("compy")
+// A settings file that can't be read is replaced by an empty one. Without this the app would
+// stop at every start until its data was cleared by hand.
+private val Context.store: DataStore<Preferences> by preferencesDataStore(
+    "compy",
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { androidx.datastore.preferences.core.emptyPreferences() },
+)
 
 /** Saves servers and settings as JSON in one small preferences file. */
 class SettingsStore(private val context: Context) {

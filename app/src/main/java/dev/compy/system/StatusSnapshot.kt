@@ -13,6 +13,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -117,9 +119,14 @@ data class StatusSnapshot(
 /** How many agents the widget has room to name. */
 const val WIDGET_ROWS = 5
 
-/** Every pane on every server that reports a status, as the widget and notification want them. */
+/**
+ * Every pane on every server that reports a status, as the widget and notification want them.
+ * An agent waiting in a muted tab is left out: counting it under "needs you" is the alert the
+ * mute was for. One at work in a muted tab still counts, as that asks for nothing.
+ */
 fun agents(app: AppState): List<AgentSummary.Agent> {
     val all = mutableListOf<AgentSummary.Agent>()
+    val muted = app.settings.value.mutedTabs
     for (c in app.connections.value.values) {
         val statuses = c.statuses.value
         val titles = c.titles.value
@@ -129,6 +136,7 @@ fun agents(app: AppState): List<AgentSummary.Agent> {
             val view = c.views.value[session.id] ?: continue
             for (window in view.windows) for (block in window.blocks) {
                 val status = statuses[block.id] ?: continue
+                if (status.isBlocked && window.id in muted) continue
                 val name = dev.compy.ui.BoardRules.title(status, programs[block.id], titles[block.id])
                 all += AgentSummary.Agent(name, status, status.progress ?: progress[block.id], c.config.id, session.id, block.id)
             }
@@ -144,8 +152,11 @@ class StatusPublisher(private val context: Context, private val app: AppState) {
     @OptIn(FlowPreview::class)
     fun start() {
         app.scope.launch {
-            dirty.debounce(1_500).collect { publish() }
+            // The widget and the tile belong to the system, which may refuse an update.
+            dirty.debounce(1_500).collect { runCatching { publish() } }
         }
+        // Muting or unmuting a tab changes who is counted.
+        app.scope.launch { app.settings.map { it.mutedTabs }.distinctUntilChanged().collect { dirty.update { it + 1 } } }
         app.scope.launch {
             // collectLatest ends the watchers of the previous set of servers. Without that, every
             // change to the list added three more per server and kept removed servers alive.

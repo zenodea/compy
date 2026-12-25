@@ -8,8 +8,10 @@ import androidx.compose.runtime.getValue
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.ui.CompyRoot
-import dev.compy.ui.CompyTheme
+import dev.compy.ui.common.CompyTheme
 import dev.compy.ui.HideFromScreenshots
+import dev.compy.ui.common.MatchLaunchScreen
+import dev.compy.ui.insert.InsertPickers
 
 class MainActivity : FragmentActivity() {
     private val state get() = (application as CompyApp).state
@@ -17,6 +19,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        InsertPickers.register(this, state)
         // Not when restored or reopened from Recents: that delivers the first intent again, and
         // would jump back to the pane a notification opened long ago.
         val replayed = savedInstanceState != null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
@@ -26,6 +29,7 @@ class MainActivity : FragmentActivity() {
             val hostColors by state.appColors.collectAsStateWithLifecycle()
             HideFromScreenshots(window, settings.blockScreenshots)
             CompyTheme(settings, hostColors) {
+                MatchLaunchScreen(this)
                 CompyRoot(state, this)
             }
         }

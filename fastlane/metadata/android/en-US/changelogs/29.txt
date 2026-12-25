@@ -1,0 +1,1 @@
+Write in a floating message bubble. Drafts survive switching panes and locking the app. Add Rip chat, unread tabs, independent app colors, and Rex file viewer and browser windows where supported. Fix cross-host switching, keyboard focus, scrolling, search, uploads and reconnects. Notification replies now check the agent is still waiting.
