@@ -1,0 +1,1 @@
+Terminal controls now float in the bottom corners. Extra keys appear only with the terminal keyboard, never in chat. Removed the bottom tab strip and standalone message composer. Long menus now scroll within a shorter panel. Rip has a red gravestone icon. Fixed Kitty image updates and animation playback when terminal text stays still.
