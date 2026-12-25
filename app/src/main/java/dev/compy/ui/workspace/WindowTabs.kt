@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -203,7 +202,7 @@ internal fun WindowTabs(controller: WorkspaceController, view: SessionView, onMe
             RoundButton(Icons.Rounded.Add, "New window", size = BUTTON, tint = scheme.onSurfaceVariant) {
                 connection.newWindow(controller.sessionId, onMessage)
             }
-            RoundButton(Icons.Rounded.EditNote, "Compose", size = BUTTON, tint = scheme.onSurfaceVariant, onClick = onOpenComposer)
+            ComposeButton(controller, onOpenComposer)
         }
     }
     renaming?.let { window ->

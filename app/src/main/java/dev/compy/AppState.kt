@@ -146,6 +146,7 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
     val notifier = AlertNotifier(context, this)
+    internal val drafts = PaneDrafts()
 
     /** Panes kept on the phone to read without a connection. */
     val saved = dev.compy.data.SavedPaneStore(java.io.File(context.filesDir, "saved")).also { store ->
@@ -266,6 +267,7 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
                     it.acceptsClipboard = { _foreground.value }
                     val self = it
                     it.isMuted = { block -> isMuted(self, block) }
+                    if (!_foreground.value) it.pauseStreams()
                     if (_foreground.value || watching) it.connect()
                 }
             }
@@ -400,6 +402,7 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
     }
 
     fun removeServer(id: String) {
+        drafts.forgetServer(id)
         // Through select, so the next launch doesn't reopen a session on a server that's gone.
         if (_selection.value?.serverId == id) select(null)
         // Its host's key is forgotten with it, unless another server is on the same host, so a

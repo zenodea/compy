@@ -60,7 +60,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.key
+import androidx.compose.ui.graphics.SolidColor
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.ViewSidebar
@@ -110,12 +118,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -143,7 +151,6 @@ import dev.compy.data.SizeMode
 import dev.compy.rex.BlockInfo
 import dev.compy.rex.ConnectionState
 import dev.compy.rex.LayerView
-import dev.compy.rex.RexKey
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.SessionView
 import dev.compy.rex.WindowView
@@ -238,7 +245,11 @@ fun Workspace(
     var areaBounds by remember { mutableStateOf<Rect?>(null) }
     var cardBounds by remember { mutableStateOf<Rect?>(null) }
     var arranging by rememberSaveable(sessionId) { mutableStateOf(false) }
-    var composer by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var composerTarget by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
+    fun composeMessage() {
+        val block = controller.focusedBlockId
+        if (block == null) onMessage("Select a pane first") else composerTarget = block
+    }
     var palette by rememberSaveable(sessionId) { mutableStateOf(false) }
     var finding by rememberSaveable(sessionId) { mutableStateOf(false) }
     var showDetached by rememberSaveable(sessionId) { mutableStateOf(false) }
@@ -364,7 +375,7 @@ fun Workspace(
     // Back at a terminal, from another pane, the overview, a sheet or another app, the keyboard
     // comes back for whoever asked to keep it open. It waits for the screen to settle first.
     val keyboardBack = settings.keepKeyboardOpen && foreground && state == ConnectionState.Connected && overviewClosed &&
-        !palette && !composer && !finding && !showDetached && controller.quickLook == null
+        !palette && composerTarget == null && !finding && !showDetached && controller.quickLook == null
     LaunchedEffect(keyboardBack, controller.focusedBlockId) {
         if (!keyboardBack) return@LaunchedEffect
         delay(250)
@@ -713,14 +724,14 @@ fun Workspace(
                                     enter = expandVertically(Motion.enter()) + fadeIn(Motion.enter()),
                                     exit = shrinkVertically(Motion.exit(Motion.MEDIUM)) + fadeOut(Motion.exit()),
                                 ) {
-                                    WindowTabs(controller, view, onMessage, onOpenComposer = { composer = true })
+                                    WindowTabs(controller, view, onMessage, onOpenComposer = ::composeMessage)
                                 }
                                 UploadStrip(controller)
                                 KeyBar(
                                     controller,
                                     keyboardVisible = imeVisible,
                                     onToggleKeyboard = ::toggleKeyboard,
-                                    onOpenComposer = { composer = true },
+                                    onOpenComposer = ::composeMessage,
                                     onOpenPalette = { palette = true },
                                 )
                             }
@@ -738,7 +749,7 @@ fun Workspace(
                         onOverview = { overview = true },
                         onArrange = { arranging = true },
                         onShowSidebar = onShowSidebar,
-                        onOpenComposer = { composer = true },
+                        onOpenComposer = ::composeMessage,
                         onOpenPalette = { palette = true },
                         onOpenDetached = { showDetached = true },
                         onOpenSaved = onOpenSaved,
@@ -762,6 +773,19 @@ fun Workspace(
                 .clipToBounds(),
         )
         PaneSpawnOverlay(spawn, spawnTarget, localArea, Modifier.zIndex(3f))
+        composerTarget?.let { id ->
+            val pane = window?.shownBlocks?.firstOrNull { it.id == id }
+            if (pane != null) {
+                val label = pane.label.ifBlank { titles[id]?.takeIf { it.isNotBlank() } ?: window.displayTitle(titles) }
+                key(id) {
+                    PaneComposer(controller, pane, label, settings.composerSendsEnter) {
+                        if (composerTarget == id) composerTarget = null
+                    }
+                }
+            } else if (view != null) {
+                LaunchedEffect(id) { composerTarget = null }
+            }
+        }
     }
 
     }
@@ -779,9 +803,6 @@ fun Workspace(
             confirmButton = { TextButton(onClick = { controller.confirmPaste() }) { Text("Paste") } },
             dismissButton = { TextButton(onClick = { controller.pendingPaste = null }) { Text("Cancel") } },
         )
-    }
-    if (composer) {
-        ComposerSheet(controller, settings.composerSendsEnter, onClose = { composer = false })
     }
     controller.quickLook?.let { QuickLookSheet(controller, it) }
     when (val sheet = controller.sheet) {
@@ -832,7 +853,7 @@ fun Workspace(
             onDetached = { showDetached = true },
             onOverview = { overview = true },
             onArrange = { arranging = true },
-            onCompose = { composer = true },
+            onCompose = ::composeMessage,
             onMessage = onMessage,
             onGoTo = { goTo = true },
             onRename = { paletteRename = it },
@@ -992,7 +1013,7 @@ private fun SideRail(
         ActionsMenu(controller, view, window, onArrange, onMessage, filled = true, onOpenPalette = onOpenPalette, onOpenDetached = onOpenDetached)
         // With the tab strip hidden, Compose lives here instead.
         AnimatedVisibility(!sidebarHidden, enter = scale, exit = shrink) {
-            RoundButton(Icons.Rounded.EditNote, "Compose", onClick = onOpenComposer)
+            ComposeButton(controller, onOpenComposer)
         }
     }
 }
@@ -1402,38 +1423,46 @@ private fun DetachedSheet(controller: WorkspaceController, window: WindowView?, 
     }
 }
 
-/** A pop-up editor with normal keyboard features, for long prompts and voice typing. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Pin both files and text to the pane that opened the editor, even if remote focus changes. */
 @Composable
-private fun ComposerSheet(controller: WorkspaceController, sendsEnter: Boolean, onClose: () -> Unit) {
-    var text by rememberSaveable { mutableStateOf("") }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+private fun PaneComposer(controller: WorkspaceController, pane: BlockInfo, title: String, sendsEnter: Boolean, onClose: () -> Unit) {
+    val connection = controller.connection
+    val server = connection.config.id
+    val drafts = controller.app.drafts
+    val field = drafts.field(server, pane.id)
+    val text = field.text.toString()
+    val sending = drafts.sending(server, pane.id)
     val focus = remember { FocusRequester() }
     val settings by controller.app.settings.collectAsStateWithLifecycle()
     var recentOpen by remember { mutableStateOf(false) }
     var savedOpen by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     // Photos and files added here go with the message, to the pane it was opened for.
-    val attachTo = remember { controller.focusedBlockId }
-    val tray = attachTo?.let { controller.insert?.tray(it) }
+    val tray = if (pane.isShell) controller.insert?.tray(pane.id) else null
     // Speaking a message: Android's own voice typing listens and hands back the words.
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!heard.isNullOrBlank()) text = Composer.appended(text, heard)
+        if (!heard.isNullOrBlank()) field.setTextAndPlaceCursorAtEnd(Composer.appended(field.text.toString(), heard))
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet) {
-        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp).imePadding()) {
+    MessageBubble(controller, pane.id, title, sendsEnter, onClose) {
             tray?.let { AttachmentRow(it, controller.insert) }
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                // Long text scrolls inside the field, so Send stays on screen.
-                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 140.dp).focusRequester(focus),
-                label = { Text("Message for this pane") },
+            BasicTextField(
+                state = field,
+                lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 2, maxHeightInLines = 7),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).focusRequester(focus)
+                    .background(scheme.surface, RoundedCornerShape(18.dp)).padding(14.dp),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+                cursorBrush = SolidColor(scheme.primary),
+                decorator = { inner ->
+                    Box {
+                        if (text.isEmpty()) Text("Message this pane…", color = scheme.onSurfaceVariant)
+                        inner()
+                    }
+                },
             )
-            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                AttachButton(controller.insert, attachTo?.let { InsertTarget(it, toMessage = true) })
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (tray != null) AttachButton(controller.insert, InsertTarget(pane.id, toMessage = true), enabled = !sending)
                 RoundButton(Icons.Rounded.Mic, "Speak a message", size = 40.dp, filled = false, tint = scheme.onSurfaceVariant) {
                     val listen = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -1452,7 +1481,7 @@ private fun ComposerSheet(controller: WorkspaceController, sendsEnter: Boolean, 
                                 text = { Text(Composer.preview(message), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 onClick = {
                                     recentOpen = false
-                                    text = message
+                                    field.setTextAndPlaceCursorAtEnd(message)
                                 },
                             )
                         }
@@ -1493,34 +1522,48 @@ private fun ComposerSheet(controller: WorkspaceController, sendsEnter: Boolean, 
                                 },
                                 onClick = {
                                     savedOpen = false
-                                    text = Composer.appended(text, snippet)
+                                    field.setTextAndPlaceCursorAtEnd(Composer.appended(text, snippet))
                                 },
                             )
                         }
                     }
                 }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(sendsEnter, { value -> controller.app.updateSettings { it.copy(composerSendsEnter = value) } })
-                Text("Press Enter after sending", Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.weight(1f))
                 val attached = tray?.items?.isNotEmpty() == true
-                Button(
-                    enabled = (text.isNotEmpty() || attached) && tray?.delivering != true,
+                FilledIconButton(
+                    enabled = (text.isNotEmpty() || attached) && !sending && tray?.delivering != true,
                     onClick = {
-                        val sent = text
-                        controller.app.updateSettings { it.copy(composerHistory = Composer.remembered(it.composerHistory, sent, Composer.MAX_RECENT)) }
-                        if (tray == null || !attached) {
-                            controller.paste(sent)
-                            if (sendsEnter) controller.sendKey(RexKey.ENTER)
-                            onClose()
-                        } else {
-                            // On the app's scope, so the message still goes if the sheet is swiped away meanwhile.
-                            controller.app.scope.launch(Dispatchers.Main) { sendWithAttachments(controller, tray, sent, sendsEnter, onSent = onClose) }
+                        if (drafts.sending(server, pane.id)) return@FilledIconButton
+                        val sent = field.text.toString()
+                        drafts.markSending(server, pane.id, true)
+                        controller.app.scope.launch(Dispatchers.Main.immediate) {
+                            fun delivered() {
+                                controller.app.updateSettings { it.copy(composerHistory = Composer.remembered(it.composerHistory, sent, Composer.MAX_RECENT)) }
+                                if (field.text.toString() == sent) {
+                                    field.clearText()
+                                    onClose()
+                                }
+                            }
+                            try {
+                                if (tray != null && attached) {
+                                    sendWithAttachments(controller, tray, sent, sendsEnter, ::delivered)
+                                } else {
+                                    connection.sendMessage(controller.sessionId, pane.id, sent, sendsEnter)
+                                    delivered()
+                                }
+                            } catch (e: Exception) {
+                                currentCoroutineContext().ensureActive()
+                                controller.showMessage(e.message ?: "Couldn’t send the message")
+                            } finally {
+                                drafts.markSending(server, pane.id, false)
+                            }
                         }
                     },
-                ) { Text(if (tray?.delivering == true) "Sending…" else "Send") }
+                ) {
+                    if (sending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else Icon(Icons.Rounded.ArrowUpward, if (sendsEnter) "Send message" else "Paste into pane")
+                }
             }
-        }
     }
 }
 
