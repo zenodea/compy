@@ -50,7 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.compy.rex.files.HeldUpload
 import dev.compy.rex.RexError
-import dev.compy.rex.RexKey
+import dev.compy.rex.ConnectionState
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.SideControl
 import dev.compy.system.RecentScreenshots
@@ -60,6 +60,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -260,18 +261,40 @@ internal const val PATHS_SETTLE_MS = 400L
  * nothing more, so the message can be sent again.
  */
 suspend fun sendWithAttachments(controller: WorkspaceController, tray: AttachmentTray, text: String, enter: Boolean, onSent: () -> Unit) {
+    if (sendComposedMessage(controller, tray.blockId, tray, text, enter)) onSent()
+}
+
+/** Both chat and the terminal composer keep the draft until the host acknowledges the send. */
+internal suspend fun sendComposedMessage(
+    controller: WorkspaceController,
+    blockId: String,
+    tray: AttachmentTray?,
+    text: String,
+    enter: Boolean,
+): Boolean {
+    val connection = controller.connection
     try {
-        tray.deliver()
+        if (tray != null && tray.items.isNotEmpty()) {
+            if (tray.delivering) return false
+            // A held upload can finish on a side connection even when the message can't go.
+            if (connection.state.value != ConnectionState.Connected) {
+                controller.showMessage("Not connected to ${connection.label.value}")
+                return false
+            }
+            tray.deliver()
+            delay(PATHS_SETTLE_MS)
+        }
+        connection.sendMessage(controller.sessionId, blockId, text, enter)
+    } catch (e: TimeoutCancellationException) {
+        controller.showMessage("The server took too long to answer. Check the pane before trying again.")
+        return false
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        controller.showMessage(e.message ?: "Couldn't send those files")
-        return
+        controller.showMessage(e.message ?: "Couldn't send that")
+        return false
     }
-    delay(PATHS_SETTLE_MS)
-    if (text.isNotEmpty()) controller.paste(text, tray.blockId)
-    if (enter) controller.sendKey(RexKey.ENTER, tray.blockId)
-    onSent()
+    return true
 }
 
 /** A small picture of what [uri] shows, or null when it isn't a picture Android can read. */

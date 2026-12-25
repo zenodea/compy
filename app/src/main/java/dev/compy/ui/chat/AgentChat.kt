@@ -87,6 +87,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -97,13 +99,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import dev.compy.PaneDrafts
 import dev.compy.rex.agent.ChatEntry
 import dev.compy.rex.agent.ChatImage
 import dev.compy.rex.HostInstall
 import dev.compy.rex.agent.ResultEntry
 import dev.compy.rex.agent.TranscriptFeed
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.content.MediaType
@@ -111,7 +114,6 @@ import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import dev.compy.ui.common.MOTION_SHORT
 import dev.compy.ui.common.Motion
@@ -122,7 +124,7 @@ import dev.compy.ui.common.motion
 import dev.compy.ui.insert.AttachButton
 import dev.compy.ui.insert.AttachmentRow
 import dev.compy.ui.insert.InsertTarget
-import dev.compy.ui.insert.PATHS_SETTLE_MS
+import dev.compy.ui.insert.sendComposedMessage
 import dev.compy.ui.workspace.WorkspaceController
 
 /** Agents whose conversations Compy can read, by icon name (see [ProgramNames]). */
@@ -139,7 +141,7 @@ fun AgentChat(
     onShowTerminal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val feed = remember(blockId) { controller.feed(blockId) }
+    val feed = remember(controller, blockId) { controller.feed(blockId) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // Only while the app is visible: alerts keep the connection open in the background, and the
     // feed would go on asking the host for new lines every second and a half.
@@ -177,6 +179,7 @@ fun AgentChat(
                     feed = feed,
                     hasOlder = state.hasOlder,
                     loadingOlder = state.loadingOlder,
+                    trimmed = state.trimmed,
                     onOpenImage = { viewing = it },
                     searching = searching,
                     onCloseSearch = { searching = false },
@@ -225,6 +228,7 @@ internal fun ChatBody(
     feed: TranscriptFeed?,
     hasOlder: Boolean,
     loadingOlder: Boolean,
+    trimmed: Boolean,
     onOpenImage: (ChatImage) -> Unit,
     searching: Boolean,
     onCloseSearch: () -> Unit,
@@ -237,16 +241,20 @@ internal fun ChatBody(
     // Newest first, which is the order the list holds them in.
     val shown = entries.asReversed()
     var query by rememberSaveable { mutableStateOf("") }
-    val matches = remember(shown, query, searching) { if (searching) chatMatches(shown, query) else emptyList() }
-    var at by remember { mutableIntStateOf(0) }
-    // A new search starts at the newest match, and a list that changed keeps the place in range.
-    LaunchedEffect(query) { at = 0 }
+    val finding = searching && query.isNotBlank()
+    // Older pages can add several thousand long entries. Don't scan them on the UI thread.
+    var results by remember(query, searching) { mutableStateOf<List<Int>?>(null) }
+    LaunchedEffect(entries, query, searching) {
+        if (finding) results = withContext(Dispatchers.Default) { chatMatches(shown, query) }
+    }
+    val matches = results.orEmpty()
+    var at by remember(query) { mutableIntStateOf(0) }
     val current = matches.getOrNull(at.coerceIn(0, maxOf(0, matches.size - 1)))
     LaunchedEffect(current, query) { if (current != null) list.animateScrollToItem(current) }
     val away by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 2 } }
     Column(modifier) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            Conversation(shown, feed, hasOlder, loadingOlder, list, current?.let { shown.getOrNull(it)?.key }, topPadding, onOpenImage, Modifier.fillMaxSize())
+            Conversation(shown, feed, hasOlder && !finding, loadingOlder, list, current?.let { shown.getOrNull(it)?.key }, topPadding, onOpenImage, Modifier.fillMaxSize())
             androidx.compose.animation.AnimatedVisibility(
                 away && !searching,
                 Modifier.align(Alignment.BottomEnd).padding(10.dp),
@@ -258,13 +266,24 @@ internal fun ChatBody(
                 }
             }
         }
+        if (trimmed && (feed == null || finding)) {
+            Text(
+                if (feed == null) "Only recent messages were saved." else "Search covers only recent messages.",
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (searching) {
+            if (finding && hasOlder && feed != null) SearchOlder(feed)
             SearchBar(
                 hint = "Search this conversation",
                 query = query,
                 onQuery = { query = it },
                 place = if (matches.isEmpty()) null else at.coerceIn(0, matches.size - 1) + 1,
                 total = matches.size,
+                pending = results == null,
+                partial = trimmed || hasOlder,
                 onOlder = { if (matches.isNotEmpty()) at = (at + 1).coerceAtMost(matches.size - 1) },
                 onNewer = { if (matches.isNotEmpty()) at = (at - 1).coerceAtLeast(0) },
                 onClose = {
@@ -275,6 +294,31 @@ internal fun ChatBody(
         } else {
             footer()
         }
+    }
+}
+
+/** Read one bounded batch per search, not per keystroke. Leaving search cancels the read. */
+@Composable
+private fun SearchOlder(feed: TranscriptFeed) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var batch by remember(feed) { mutableIntStateOf(0) }
+    var reading by remember(feed, batch) { mutableStateOf(true) }
+    LaunchedEffect(feed, lifecycle, batch) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (!reading) return@repeatOnLifecycle
+            if (batch == 0) delay(300)
+            feed.readAll(maxReads = OLDER_READS)
+            reading = false
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            if (reading) "Searching older messages…" else "Recent messages only",
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (!reading) TextButton(onClick = { batch++ }) { Text("Search older") }
     }
 }
 
@@ -289,6 +333,8 @@ internal fun SearchBar(
     onOlder: () -> Unit,
     onNewer: () -> Unit,
     onClose: () -> Unit,
+    pending: Boolean = false,
+    partial: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val focus = remember { FocusRequester() }
@@ -306,7 +352,7 @@ internal fun SearchBar(
     ) {
         Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = scheme.primary)
         Box(Modifier.padding(start = 10.dp).weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+            if (query.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 query, onQuery,
                 singleLine = true,
@@ -314,12 +360,17 @@ internal fun SearchBar(
                 cursorBrush = SolidColor(scheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onOlder() }),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = hint },
             )
         }
         if (query.isNotBlank()) {
             Text(
-                if (place == null) "None" else "$place/$total",
+                when {
+                    pending -> "…"
+                    place != null -> "$place/$total"
+                    partial -> "0"
+                    else -> "None"
+                },
                 Modifier.padding(horizontal = 8.dp),
                 style = MaterialTheme.typography.labelMedium,
                 color = scheme.onSurfaceVariant,
@@ -568,12 +619,34 @@ private fun Expandable(
     }
 }
 
+/** Run on main. Only the acknowledged draft can be cleared, not edits made during the send. */
+internal suspend fun PaneDrafts.sendChat(
+    serverId: String,
+    blockId: String,
+    attached: Boolean,
+    send: suspend (String) -> Boolean,
+): Boolean {
+    if (sending(serverId, blockId, chat = true)) return false
+    val field = field(serverId, blockId, chat = true)
+    val draft = field.text.toString()
+    if (draft.isBlank() && !attached) return false
+    markSending(serverId, blockId, true, chat = true)
+    try {
+        if (!send(draft.trim())) return false
+        if (field.text.toString() == draft) field.clearText()
+        return true
+    } finally {
+        markSending(serverId, blockId, false, chat = true)
+    }
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun Composer(controller: WorkspaceController, blockId: String, feed: TranscriptFeed) {
-    val scope = rememberCoroutineScope()
-    val text = rememberSaveable(blockId, saver = TextFieldState.Saver) { TextFieldState() }
-    var sending by remember { mutableStateOf(false) }
+    val drafts = controller.app.drafts
+    val serverId = controller.connection.config.id
+    val text = drafts.field(serverId, blockId, chat = true)
+    val sending = drafts.sending(serverId, blockId, chat = true)
     val scheme = MaterialTheme.colorScheme
     val inserter = controller.insert
     // Photos and files wait here, already on their way, until the message goes. They stay when
@@ -616,40 +689,22 @@ private fun Composer(controller: WorkspaceController, blockId: String, feed: Tra
             )
             FilledIconButton(
                 onClick = {
-                    val message = text.text.toString().trim()
-                    if ((message.isEmpty() && !attached) || sending) return@FilledIconButton
-                    sending = true
-                    // On the app's scope when files go too, so leaving the chat doesn't stop them halfway.
-                    (if (attached) controller.app.scope else scope).launch(kotlinx.coroutines.Dispatchers.Main) {
-                        try {
-                            if (tray != null && attached) {
-                                // Rex types each file's path once it has arrived, and the words follow.
-                                tray.deliver()
-                                delay(PATHS_SETTLE_MS)
-                            }
-                            if (message.isNotEmpty()) {
-                                controller.connection.sendReply(controller.sessionId, blockId, message)
-                            } else {
-                                controller.sendKey(RexKey.ENTER, blockId)
-                            }
-                            // Leave anything typed while this was on its way.
-                            if (text.text.toString().trim() == message) text.clearText()
-                            feed.nudge()
-                        } catch (e: TimeoutCancellationException) {
-                            controller.showMessage("The server took too long to answer")
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            controller.showMessage(e.message ?: "Couldn't send that")
-                        } finally {
-                            sending = false
+                    // Searching, locking or leaving the pane must not cancel a paste halfway through.
+                    controller.app.scope.launch(Dispatchers.Main.immediate) {
+                        val sent = drafts.sendChat(serverId, blockId, attached = !tray?.items.isNullOrEmpty()) { message ->
+                            sendComposedMessage(controller, blockId, tray, message, enter = true)
                         }
+                        if (sent) feed.nudge()
                     }
                 },
                 enabled = (text.text.isNotBlank() || attached) && !sending,
                 modifier = Modifier.padding(bottom = 8.dp),
             ) {
-                Icon(Icons.AutoMirrored.Rounded.Send, "Send")
+                if (sending) {
+                    CircularProgressIndicator(Modifier.size(20.dp).semantics { contentDescription = "Sending" }, strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.AutoMirrored.Rounded.Send, "Send")
+                }
             }
         }
     }

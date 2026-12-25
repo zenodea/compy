@@ -534,7 +534,11 @@ class WorkspaceController(
                 val chat = runCatching { feed(blockId).readAll() }.getOrNull()
                 if (chat != null && chat.status == TranscriptFeed.Status.Live && chat.entries.isNotEmpty()) {
                     saved = withContext(Dispatchers.IO) {
-                        app.saved.save(title, where, dev.compy.data.SavedPane.CHAT, dev.compy.rex.agent.encodeChat(dev.compy.rex.agent.newestWithin(chat.entries, MAX_SAVED_CHAT)))
+                        val kept = dev.compy.rex.agent.newestWithin(chat.entries, MAX_SAVED_CHAT)
+                        app.saved.save(
+                            title, where, dev.compy.data.SavedPane.CHAT, dev.compy.rex.agent.encodeChat(kept),
+                            partialChat = chat.partial || kept.size < chat.entries.size,
+                        )
                     }
                     tooLarge = saved == null
                 }
@@ -560,6 +564,7 @@ class WorkspaceController(
             showMessage(
                 when {
                     saved == null -> "This pane is too large to keep on the phone"
+                    saved.partialChat -> "Saved only the most recent messages. Older messages were left out."
                     saved.kind == dev.compy.data.SavedPane.CHAT -> "Saved the conversation. Hold the save button to open your saved panes."
                     else -> "Saved the terminal. Hold the save button to open your saved panes."
                 },

@@ -191,6 +191,9 @@ private fun SavedList(app: AppState, all: List<SavedPane>, onOpen: (String) -> U
                                     if (pane.where.isNotEmpty()) {
                                         Text(pane.where, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                                     }
+                                    if (pane.partialChat) {
+                                        Text("Recent messages only", style = MaterialTheme.typography.labelSmall, color = scheme.primary)
+                                    }
                                     Text(
                                         "${savedWhen(context, pane.savedAt)} · ${Formatter.formatShortFileSize(context, pane.bytes)}",
                                         style = MaterialTheme.typography.labelSmall,
@@ -293,6 +296,7 @@ private fun SavedViewer(app: AppState, pane: SavedPane, onBack: () -> Unit) {
                     feed = null,
                     hasOlder = false,
                     loadingOlder = false,
+                    trimmed = pane.partialChat,
                     onOpenImage = {},
                     searching = searching,
                     onCloseSearch = { searching = false },

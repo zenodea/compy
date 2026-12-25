@@ -28,6 +28,9 @@ class TranscriptFeed(
     private val connection: ServerConnection,
     private val sessionId: String,
     private val blockId: String,
+    private val readPage: suspend (after: Long?, before: Long?) -> JsonObject? = { after, before ->
+        connection.readTranscript(sessionId, blockId, after, before)
+    },
 ) {
     sealed interface Status {
         data object Loading : Status
@@ -48,11 +51,15 @@ class TranscriptFeed(
         val entries: List<ChatEntry> = emptyList(),
         val hasOlder: Boolean = false,
         val loadingOlder: Boolean = false,
+        /** Older messages exist but cannot fit in the feed. */
+        val trimmed: Boolean = false,
         /** The version of the host's compy.lua, from its last answer. */
         val hostVersion: Int? = null,
     ) {
         /** The host's compy.lua is older than the app's, though it reads this agent. */
         val canUpdateHost: Boolean get() = hostVersion != null && hostVersion < COMPY_LUA_VERSION
+        /** A search or a saved copy can only cover part of this conversation. */
+        val partial: Boolean get() = hasOlder || trimmed
     }
 
     private val _state = MutableStateFlow(State())
@@ -130,30 +137,38 @@ class TranscriptFeed(
     }
 
     /** Reads the lines before the oldest ones loaded. */
-    suspend fun loadOlder() {
-        if (start <= 0 || trimmed || _state.value.loadingOlder) return
+    suspend fun loadOlder() = lock.withLock {
+        // Search, scroll and save may ask at once. Check the cursor only after the previous read.
+        if (start <= 0 || trimmed) return@withLock
         _state.update { it.copy(loadingOlder = true) }
         try {
-            lock.withLock {
-                val before = start
-                val result = fetch(before = before) ?: return@withLock
-                if (result["session"].str() != session) return@withLock
-                start = result["start"].long() ?: 0L
+            val result = fetch(before = start) ?: return@withLock
+            if (result["session"].str() != session) {
+                failed("The conversation changed. Refreshing…")
+                nudge()
+                return@withLock
+            }
+            val next = result["start"].long() ?: 0L
+            if (next >= start) {
+                // The host can return an empty page at the same offset for a very long line.
+                trimmed = true
+            } else {
+                start = next
                 // Keep within the cap here. The next read would otherwise drop these lines again
                 // while start still pointed before them, leaving a hole in the conversation.
                 val older = parse(result, start)
                 val room = MAX_ENTRIES - raw.size
                 if (older.size > room) trimmed = true
-                raw = older.takeLast(maxOf(0, room)) + raw
-                publish(Status.Live)
+                raw = older.takeLast(room) + raw
             }
+            publish(Status.Live)
         } finally {
             _state.update { it.copy(loadingOlder = false) }
         }
     }
 
     /**
-     * Reads the newest lines and then back towards the start, for saving the conversation whole.
+     * Reads the newest lines and then back towards the start, for search and offline copies.
      * It stops at the start, at the most entries a feed keeps, or after [maxReads] reads.
      */
     suspend fun readAll(maxReads: Int = 60): State {
@@ -179,13 +194,14 @@ class TranscriptFeed(
     }
 
     private fun publish(status: Status) {
-        _state.update { it.copy(status = status, entries = joinResults(raw), hasOlder = start > 0 && !trimmed) }
+        if (start > 0 && raw.size == MAX_ENTRIES) trimmed = true
+        _state.update { it.copy(status = status, entries = joinResults(raw), hasOlder = start > 0 && !trimmed, trimmed = trimmed) }
     }
 
     /** One read. Returns null, after setting the status, when there is nothing to show. */
     private suspend fun fetch(after: Long? = null, before: Long? = null): JsonObject? {
         val result = try {
-            connection.readTranscript(sessionId, blockId, after, before)
+            readPage(after, before)
         } catch (e: TimeoutCancellationException) {
             return failed("The host took too long to answer")
         } catch (e: RexError) {

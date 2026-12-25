@@ -2,6 +2,7 @@ package dev.compy.ui.chat
 
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -238,10 +240,14 @@ internal fun ChatImageViewer(feed: TranscriptFeed, image: ChatImage, onClose: ()
 @Composable
 internal fun ChatImageGallery(feed: TranscriptFeed, onOpen: (ChatImage) -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
+    BackHandler(onBack = onClose)
+    val focus = LocalFocusManager.current
     var images by remember { mutableStateOf<List<ChatImage>?>(null) }
     var unsupported by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(feed) {
+        // The composer or search field is still underneath this overlay.
+        focus.clearFocus()
         try {
             val found = feed.allImages()
             if (found == null) unsupported = true else images = found

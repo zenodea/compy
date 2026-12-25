@@ -24,6 +24,8 @@ data class SavedPane(
     val savedAt: Long,
     /** The size of its file on the phone. */
     val bytes: Long,
+    /** Earlier messages didn't fit or weren't all read from the host. */
+    val partialChat: Boolean = false,
 ) {
     companion object {
         const val CHAT = "chat"
@@ -76,10 +78,10 @@ class SavedPaneStore(
      * it is too large to keep or the phone couldn't write it.
      */
     @Synchronized
-    fun save(title: String, where: String, kind: String, content: ByteArray): SavedPane? {
+    fun save(title: String, where: String, kind: String, content: ByteArray, partialChat: Boolean = false): SavedPane? {
         val packed = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(content) } }.toByteArray()
         if (packed.size > maxOne || packed.size > maxBytes) return null
-        val pane = SavedPane(UUID.randomUUID().toString(), title, where, kind, now(), packed.size.toLong())
+        val pane = SavedPane(UUID.randomUUID().toString(), title, where, kind, now(), packed.size.toLong(), partialChat)
         val written = runCatching {
             dir.mkdirs()
             file(pane.id).writeBytes(packed)
