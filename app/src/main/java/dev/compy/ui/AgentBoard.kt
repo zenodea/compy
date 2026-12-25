@@ -215,7 +215,7 @@ private fun boardCards(servers: List<ServerConnection>): List<BoardCard> {
                 rank++
                 val view = views[session.id] ?: continue
                 for (window in view.windows) for (block in window.blocks) {
-                    if (!block.creator.endsWith(".terminal")) continue
+                    if (!block.isShell) continue
                     val status = statuses[block.id]
                     val process = programs[block.id]
                     if (!BoardRules.isAgent(status, process)) continue

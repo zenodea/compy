@@ -74,6 +74,8 @@ class Inserter internal constructor(private val controller: WorkspaceController,
     private val app get() = controller.app
     private val shrink get() = app.settings.value.shrinkPhotos
 
+    fun canUpload(blockId: String) = controller.connection.views.value[controller.sessionId]?.isShell(blockId) == true
+
     private fun open(pick: InsertPickers.Pick, target: InsertTarget) {
         InsertPickers.launch(activity, pick, controller.connection.config.id, controller.sessionId, target)?.let(controller.showMessage)
     }
@@ -98,6 +100,10 @@ class Inserter internal constructor(private val controller: WorkspaceController,
      */
     fun receive(target: InsertTarget, uris: List<Uri>, keep: Any? = null) {
         if (uris.isEmpty()) return
+        if (!canUpload(target.blockId)) {
+            controller.showMessage("Files can only be uploaded to a shell pane")
+            return
+        }
         app.scope.launch(Dispatchers.Main) {
             val copies = LinkedHashMap<Uri, File>()
             try {

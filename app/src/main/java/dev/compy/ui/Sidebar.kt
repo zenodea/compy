@@ -266,7 +266,7 @@ fun Sidebar(
                                 modifier = rowMotion(),
                                 tile = {
                                     Box(contentAlignment = Alignment.TopEnd) {
-                                        ProgramTile(ProgramNames.candidates(row.status?.app, activity.programs[row.block.id]))
+                                        ProgramTile(ProgramNames.candidates(row.status?.app, activity.programs[row.block.id]), type = row.block.windowType)
                                         StatusDot(listOf(row.block.id), activity.statuses, activity.attention)
                                     }
                                 },
@@ -1012,10 +1012,10 @@ private fun WindowPanes(
                 Modifier.fillMaxWidth().clickable { onPane(block.id) }.padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ProgramTile(ProgramNames.candidates(status?.app, program), size = 24.dp)
+                ProgramTile(ProgramNames.candidates(status?.app, program), size = 24.dp, type = block.windowType)
                 Column(Modifier.padding(start = 10.dp).weight(1f)) {
                     Text(
-                        titles[block.id]?.ifEmpty { null } ?: program ?: block.label.ifEmpty { "Pane" },
+                        titles[block.id]?.ifEmpty { null } ?: program ?: block.label.ifEmpty { block.windowType?.title ?: "Pane" },
                         style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     (status?.message?.ifEmpty { null } ?: folders[block.id])?.let {

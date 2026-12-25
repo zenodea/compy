@@ -103,6 +103,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.data.SizeMode
+import dev.compy.rex.BlockInfo
 import dev.compy.rex.FractionRect
 import dev.compy.rex.LayerView
 import dev.compy.rex.LayoutNode
@@ -1426,9 +1427,11 @@ fun WindowThumbnail(controller: WorkspaceController, window: WindowView, modifie
         }
         val w = maxWidth
         val h = maxHeight
+        val blocks = window.blocks
         panes.forEach { (blockId, rect) ->
+            val block = blocks.firstOrNull { it.id == blockId } ?: return@forEach
             key(blockId) {
-                TerminalPreview(controller, blockId, paneModifier(rect, w, h, 2.dp).clip(RoundedCornerShape(12.dp)))
+                TerminalPreview(controller, block, paneModifier(rect, w, h, 2.dp).clip(RoundedCornerShape(12.dp)))
             }
         }
     }
@@ -1436,9 +1439,13 @@ fun WindowThumbnail(controller: WorkspaceController, window: WindowView, modifie
 
 /** A live terminal that can only be looked at. */
 @Composable
-fun TerminalPreview(controller: WorkspaceController, blockId: String, modifier: Modifier = Modifier) {
+fun TerminalPreview(controller: WorkspaceController, block: BlockInfo, modifier: Modifier = Modifier) {
+    if (!block.hasTerminalUi) {
+        Box(modifier, contentAlignment = Alignment.Center) { Text("No terminal preview") }
+        return
+    }
     val app = controller.app
-    val session = rememberTerminal(controller, blockId)
+    val session = rememberTerminal(controller, block.id)
     val fonts by app.fonts.collectAsStateWithLifecycle()
     val settings by app.settings.collectAsStateWithLifecycle()
     // A preview may be the only thing showing its terminal, such as a detached pane's.

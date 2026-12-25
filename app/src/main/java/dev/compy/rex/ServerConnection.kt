@@ -395,7 +395,7 @@ class ServerConnection(
         learnJob = scope.launch {
             val blocks = _views.value.values.flatMap { view ->
                 view.windows.flatMap { window ->
-                    window.blocks.filter { it.creator.endsWith(".terminal") }.map { view.sessionId to it.id }
+                    window.blocks.filter { it.isShell }.map { view.sessionId to it.id }
                 }
             }
             for ((sessionId, blockId) in blocks.take(MAX_THEME_PROBES)) {
@@ -451,7 +451,7 @@ class ServerConnection(
     }
 
     private fun readDetails(sessionId: String, block: BlockInfo) {
-        if (!block.creator.endsWith(".terminal") || block.id in statusRead) return
+        if (!block.isShell || block.id in statusRead) return
         statusRead += block.id
         scope.launch {
             readStatus(sessionId, block.id)
@@ -755,16 +755,11 @@ class ServerConnection(
         var offset = 0L
         while (true) {
             val c = control ?: return null
-            val part = c.call(
-                "com.superlogical.terminal.clipboard_read",
-                ids(sessionId, blockId) {
-                    put("args", buildJsonObject {
-                        if (copy != null) put("id", copy)
-                        put("offset", offset)
-                        put("max_bytes", CLIPBOARD_PART_BYTES)
-                    })
-                },
-            ).obj() ?: return null
+            val part = c.callBlock(sessionId, blockId, "clipboard_read") {
+                if (copy != null) put("id", copy)
+                put("offset", offset)
+                put("max_bytes", CLIPBOARD_PART_BYTES)
+            }.obj() ?: return null
             val data = part["data"].str().orEmpty()
             text.append(data)
             copy = part["id"].long() ?: copy
@@ -854,14 +849,9 @@ class ServerConnection(
                 },
                 readScreen = {
                     runCatching {
-                        control?.call(
-                            "com.superlogical.terminal.format",
-                            buildJsonObject {
-                                put("session_id", sessionId)
-                                put("block_id", blockId)
-                                put("args", buildJsonObject { put("format", "vt") })
-                            },
-                        ).obj()?.get("content").str()
+                        control?.callBlock(sessionId, blockId, "format") {
+                            put("format", "vt")
+                        }.obj()?.get("content").str()
                     }.getOrNull()
                 },
                 onHostTheme = { colors ->
@@ -954,6 +944,14 @@ class ServerConnection(
             extra()
         }
 
+    // Viewers and file browsers speak the terminal protocol but have their own creators.
+    private suspend fun RexControl.callBlock(
+        sessionId: String, blockId: String, method: String, args: JsonObjectBuilder.() -> Unit,
+    ) = call("block.method", ids(sessionId, blockId) {
+        put("method", method)
+        put("args", buildJsonObject(args))
+    })
+
     private fun fire(method: String, payload: JsonObject) {
         control?.fire(method, payload)
     }
@@ -1012,17 +1010,12 @@ class ServerConnection(
 
     private suspend fun resize(c: RexControl, sessionId: String, blockId: String, cols: Int, rows: Int, cellW: Int, cellH: Int) {
         ensureAttached(sessionId)
-        c.call(
-            "com.superlogical.terminal.resize",
-            ids(sessionId, blockId) {
-                put("args", buildJsonObject {
-                    put("columns", cols)
-                    put("rows", rows)
-                    put("cell_width_px", cellW.coerceIn(1, 65535))
-                    put("cell_height_px", cellH.coerceIn(1, 65535))
-                })
-            },
-        )
+        c.callBlock(sessionId, blockId, "resize") {
+            put("columns", cols)
+            put("rows", rows)
+            put("cell_width_px", cellW.coerceIn(1, 65535))
+            put("cell_height_px", cellH.coerceIn(1, 65535))
+        }
     }
 
     fun requestSize(sessionId: String, blockId: String, cols: Int, rows: Int, cellW: Int, cellH: Int) {
@@ -1071,9 +1064,13 @@ class ServerConnection(
 
     // Sessions, windows and layout.
 
-    private val shellLayout = buildJsonObject {
-        put("block", buildJsonObject { put("flavor", "com.superlogical.terminal.shell") })
+    private fun windowLayout(type: WindowType) = buildJsonObject {
+        put("block", buildJsonObject { put("flavor", type.flavor) })
     }
+
+    private val shellLayout = windowLayout(WindowType.Shell)
+
+    suspend fun availableWindowTypes() = windowTypes(control?.call("block_creator.list"))
 
     /**
      * A new shell that starts in the folder the pane [near] is in, as a new pane beside one is
@@ -1081,6 +1078,7 @@ class ServerConnection(
      */
     private suspend fun shellIn(sessionId: String, near: String?): JsonObject {
         val block = near ?: return shellLayout
+        if (_views.value[sessionId]?.isShell(block) != true) return shellLayout
         // A shell without Rex's integration doesn't say where it is, but the server can still
         // tell, by listing the folder the pane is in.
         val folder = workingFolders[block]
@@ -1088,7 +1086,7 @@ class ServerConnection(
             ?: return shellLayout
         return buildJsonObject {
             put("block", buildJsonObject {
-                put("flavor", "com.superlogical.terminal.shell")
+                put("flavor", WindowType.Shell.flavor)
                 put("options", buildJsonObject { put("cwd", folder) })
             })
         }
@@ -1141,11 +1139,11 @@ class ServerConnection(
         })
     }
 
-    fun newWindow(sessionId: String, onError: (String) -> Unit = {}) = act(onError) { c ->
+    fun newWindow(sessionId: String, onError: (String) -> Unit = {}, type: WindowType = WindowType.Shell) = act(onError) { c ->
         ensureAttached(sessionId)
         c.call("session.new_window", buildJsonObject {
             put("session_id", sessionId)
-            put("layout", shellIn(sessionId, focusedIn(sessionId)))
+            put("layout", if (type == WindowType.Shell) shellIn(sessionId, focusedIn(sessionId)) else windowLayout(type))
         })
     }
 

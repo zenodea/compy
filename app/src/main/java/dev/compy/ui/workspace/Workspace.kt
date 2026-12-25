@@ -1039,6 +1039,7 @@ private fun ActionsMenu(
     val sessionId = controller.sessionId
     val focused = controller.focusedBlockId
     val paneCount = window?.blocks?.size ?: 0
+    val canUpload = window?.isShell(focused) == true
     val zoomed = window?.zoomedBlockId != null
     val settings by controller.app.settings.collectAsStateWithLifecycle()
     val keepSize = (settings.sizeModes[sessionId] ?: SizeMode.TakeOver) == SizeMode.Keep
@@ -1100,7 +1101,7 @@ private fun ActionsMenu(
             )
             DropdownMenuItem(
                 text = { Text("Insert photo…") },
-                enabled = focused != null,
+                enabled = canUpload,
                 onClick = {
                     open = false
                     focused?.let { controller.insert?.photos(InsertTarget(it)) }
@@ -1108,7 +1109,7 @@ private fun ActionsMenu(
             )
             DropdownMenuItem(
                 text = { Text("Insert file…") },
-                enabled = focused != null,
+                enabled = canUpload,
                 onClick = {
                     open = false
                     focused?.let { controller.insert?.files(InsertTarget(it)) }
@@ -1376,7 +1377,7 @@ private fun DetachedSheet(controller: WorkspaceController, window: WindowView?, 
                     val shown = block.asWindow()
                     Column(Modifier.animateItem()) {
                         TerminalPreview(
-                            controller, block.id,
+                            controller, block,
                             Modifier.fillMaxWidth().aspectRatio(2f).clip(RoundedCornerShape(14.dp)),
                         )
                         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1623,7 +1624,7 @@ private fun WindowOverview(
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(Modifier.graphicsLayer { alpha = header() }, verticalAlignment = Alignment.CenterVertically) {
                 Text(view.label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                RoundButton(Icons.Rounded.Add, "New window", onClick = { connection.newWindow(controller.sessionId, onMessage) })
+                NewWindowButton(controller, onMessage)
                 Spacer(Modifier.width(8.dp))
                 RoundButton(Icons.Rounded.Close, "Close", onClick = onClose)
             }

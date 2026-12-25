@@ -337,7 +337,8 @@ private fun RowScope.KeyButton(controller: WorkspaceController, def: KeyDef, onO
             KeyFace(def, tint)
         }
         if (def.kind == "insert") {
-            AttachMenu(attaching, { attaching = false }, controller.insert, controller.focusedBlockId?.let { InsertTarget(it) })
+            val target = controller.focusedBlockId?.takeIf { controller.insert?.canUpload(it) == true }
+            AttachMenu(attaching, { attaching = false }, controller.insert, target?.let { InsertTarget(it) })
         }
     }
 }

@@ -163,6 +163,7 @@ private fun PanePicker(
     app: AppState,
     title: String,
     preview: String,
+    files: Boolean = false,
     onPick: (ServerConnection, sessionId: String, blockId: String) -> Unit,
 ) {
     val connections by app.connections.collectAsStateWithLifecycle()
@@ -177,14 +178,14 @@ private fun PanePicker(
         )
         LazyColumn(Modifier.padding(top = 8.dp)) {
             connections.values.forEach { connection ->
-                item(key = connection.config.id) { ServerPanes(connection, onPick) }
+                item(key = connection.config.id) { ServerPanes(connection, files, onPick) }
             }
         }
     }
 }
 
 @Composable
-private fun ServerPanes(connection: ServerConnection, onPick: (ServerConnection, String, String) -> Unit) {
+private fun ServerPanes(connection: ServerConnection, files: Boolean, onPick: (ServerConnection, String, String) -> Unit) {
     val sessions by connection.sessions.collectAsState()
     val views by connection.views.collectAsState()
     val titles by connection.titles.collectAsState()
@@ -198,11 +199,12 @@ private fun ServerPanes(connection: ServerConnection, onPick: (ServerConnection,
         for (session in sessions) {
             val windows: List<WindowView> = views[session.id]?.windows.orEmpty()
             for (window in windows) {
-                val block = window.focusedBlockId ?: window.blocks.firstOrNull()?.id ?: continue
+                val block = window.focusedBlock ?: continue
+                if (!block.hasTerminalUi || (files && !block.isShell)) continue
                 ListItem(
                     headlineContent = { Text(window.displayTitle(titles)) },
                     supportingContent = { Text(session.label) },
-                    modifier = Modifier.clickable { onPick(connection, session.id, block) },
+                    modifier = Modifier.clickable { onPick(connection, session.id, block.id) },
                 )
             }
         }

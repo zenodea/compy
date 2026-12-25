@@ -142,7 +142,7 @@ fun PortsSheet(controller: WorkspaceController, onClose: () -> Unit) {
     val views by connection.views.collectAsStateWithLifecycle()
     // The focused pane first, so its program names the port when two panes share one.
     val terminals = remember(views[sessionId], controller.focusedBlockId) {
-        val blocks = views[sessionId]?.windows.orEmpty().flatMap { it.blocks }.filter { it.creator.endsWith(".terminal") }.map { it.id }
+        val blocks = views[sessionId]?.windows.orEmpty().flatMap { it.blocks }.filter { it.isShell }.map { it.id }
         (listOfNotNull(controller.focusedBlockId?.takeIf { it in blocks }) + blocks).distinct().take(MAX_TERMINALS)
     }
     var listening by remember { mutableStateOf<PortsReply?>(null) }

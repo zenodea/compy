@@ -236,7 +236,8 @@ fun WindowTile(
     attention: Set<String>,
     size: Dp = 28.dp,
 ) {
-    val blocks = window.blocks.map { it.id }
+    val panes = window.blocks
+    val blocks = panes.map { it.id }
     val main = window.focusedBlockId ?: blocks.firstOrNull()
     // A blocked or working agent in any pane is the most useful thing to show.
     val busy = blocks.firstOrNull { statuses[it]?.isBlocked == true } ?: blocks.firstOrNull { statuses[it]?.isWorking == true }
@@ -249,6 +250,7 @@ fun WindowTile(
                 ProgramNames.candidates(shown?.let { statuses[it]?.app }, shown?.let { programs[it] }),
                 size = if (percent != null) size - 6.dp else size,
                 stacked = blocks.size > 1,
+                type = panes.firstOrNull { it.id == shown }?.windowType,
             )
             ProgressRing(percent, size)
         }

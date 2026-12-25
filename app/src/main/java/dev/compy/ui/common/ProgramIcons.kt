@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -25,6 +27,7 @@ import androidx.compose.ui.text.font.Typeface
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.compy.R
+import dev.compy.rex.WindowType
 import dev.compy.term.TerminalFonts
 
 /** Maps what a terminal is running to an icon name. */
@@ -85,7 +88,7 @@ private val FontGlyphs = mapOf(
  * second card peeks out behind it, like Rex's stacked icons.
  */
 @Composable
-fun ProgramTile(names: List<String>, modifier: Modifier = Modifier, size: Dp = 28.dp, stacked: Boolean = false) {
+fun ProgramTile(names: List<String>, modifier: Modifier = Modifier, size: Dp = 28.dp, stacked: Boolean = false, type: WindowType? = null) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(size * 0.28f)
@@ -127,7 +130,14 @@ fun ProgramTile(names: List<String>, modifier: Modifier = Modifier, size: Dp = 2
                     val family = remember { FontFamily(Typeface(TerminalFonts.bundled(context).regular)) }
                     Text(font.text, color = tint, fontFamily = family, fontSize = with(LocalDensity.current) { glyphSize.toSp() }, lineHeight = with(LocalDensity.current) { size.toSp() }, softWrap = false)
                 }
-                else -> Icon(Icons.Rounded.Terminal, null, Modifier.size(glyphSize), tint = scheme.onSurfaceVariant)
+                else -> {
+                    val icon = when (type) {
+                        WindowType.Browser -> Icons.Rounded.Folder
+                        WindowType.Viewer -> Icons.Rounded.Description
+                        else -> Icons.Rounded.Terminal
+                    }
+                    Icon(icon, null, Modifier.size(glyphSize), tint = scheme.onSurfaceVariant)
+                }
             }
         }
     }

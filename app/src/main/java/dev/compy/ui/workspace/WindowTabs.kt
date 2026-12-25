@@ -41,12 +41,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.rex.SessionView
 import dev.compy.rex.tabMoveTarget
+import dev.compy.rex.WindowType
 import dev.compy.rex.WindowView
 import dev.compy.ui.common.LocalHaptics
 import dev.compy.ui.common.Motion
 import dev.compy.ui.common.RenameDialog
 import dev.compy.ui.common.RoundButton
 import dev.compy.ui.common.WindowTile
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 private val TAB_HEIGHT = 48.dp
 private val TAB_GAP = 2.dp
@@ -199,9 +202,7 @@ internal fun WindowTabs(controller: WorkspaceController, view: SessionView, onMe
                     }
                 }
             }
-            RoundButton(Icons.Rounded.Add, "New window", size = BUTTON, tint = scheme.onSurfaceVariant) {
-                connection.newWindow(controller.sessionId, onMessage)
-            }
+            NewWindowButton(controller, onMessage, inTabs = true)
             ComposeButton(controller, onOpenComposer)
         }
     }
@@ -209,6 +210,48 @@ internal fun WindowTabs(controller: WorkspaceController, view: SessionView, onMe
         RenameDialog("Rename window", window.label, onDismiss = { renaming = null }) { label ->
             renaming = null
             connection.renameWindow(controller.sessionId, window.id, label, onMessage)
+        }
+    }
+}
+
+/** A tap keeps the shell shortcut. Only ask for the host's supported types on a hold. */
+@Composable
+internal fun NewWindowButton(controller: WorkspaceController, onMessage: (String) -> Unit, inTabs: Boolean = false) {
+    val connection = controller.connection
+    val scheme = MaterialTheme.colorScheme
+    var open by remember(controller) { mutableStateOf(false) }
+    Box {
+        RoundButton(
+            Icons.Rounded.Add, "New window, hold for window types",
+            size = BUTTON,
+            tint = if (inTabs) scheme.onSurfaceVariant else scheme.onSurface,
+            onLongClick = { open = true },
+        ) { connection.newWindow(controller.sessionId, onMessage) }
+        if (open) {
+            var types by remember { mutableStateOf<List<WindowType>?>(null) }
+            LaunchedEffect(connection) {
+                try {
+                    types = connection.availableWindowTypes()
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    open = false
+                    onMessage(e.message ?: "Couldn’t load window types")
+                }
+            }
+            DropdownMenu(true, onDismissRequest = { open = false }) {
+                val available = types
+                if (available.isNullOrEmpty()) {
+                    DropdownMenuItem(enabled = false, onClick = {}, text = {
+                        Text(if (available == null) "Loading window types…" else "No window types available")
+                    })
+                }
+                available.orEmpty().forEach { type ->
+                    DropdownMenuItem(text = { Text(type.title) }, onClick = {
+                        open = false
+                        connection.newWindow(controller.sessionId, onMessage, type)
+                    })
+                }
+            }
         }
     }
 }

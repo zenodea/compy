@@ -32,13 +32,32 @@ private const val BOUNDS_STEPS = 10_000.0
 
 data class SessionSummary(val id: String, val label: String)
 
+enum class WindowType(val flavor: String, val title: String) {
+    Shell("com.superlogical.terminal.shell", "Terminal"),
+    Browser("com.superlogical.fs.browser", "File browser"),
+    Viewer("com.superlogical.viewer.file", "File viewer"),
+}
+
+internal fun windowTypes(result: JsonElement?): List<WindowType> {
+    val flavors = result.obj()?.get("creators").arr().orEmpty().flatMap { creator ->
+        creator.obj()?.get("flavors").arr().orEmpty().mapNotNull { it.obj()?.get("flavor").str() }
+    }
+    return WindowType.entries.filter { it.flavor in flavors }
+}
+
 data class BlockInfo(
     val id: String,
     val label: String,
     val creator: String,
     val flavor: String,
     val owner: String?,
-)
+    private val terminalUi: Boolean = false,
+) {
+    val windowType get() = WindowType.entries.firstOrNull { it.flavor == flavor }
+    val isShell get() = creator.endsWith(".terminal")
+    // Older sessions omit ui for shells.
+    val hasTerminalUi get() = isShell || terminalUi
+}
 
 sealed interface LayoutNode {
     val rect: FractionRect
@@ -81,6 +100,7 @@ data class WindowView(
     val layers: List<LayerView>,
 ) {
     val blocks: List<BlockInfo> get() = layers.flatMap { it.blocks }
+    val focusedBlock: BlockInfo? get() = if (focusedBlockId == null) blocks.firstOrNull() else blocks.firstOrNull { it.id == focusedBlockId }
 
     /** Blocks that can be seen, leaving out those in minimized floating layers. */
     val shownBlocks: List<BlockInfo> get() = layers.filterNot { it.minimized }.flatMap { it.blocks }
@@ -90,13 +110,16 @@ data class WindowView(
     val minimizedLayers: List<LayerView> get() = layers.filter { it.floating && it.minimized }
 
     fun layerOf(blockId: String): LayerView? = layers.firstOrNull { l -> l.blocks.any { it.id == blockId } }
+    fun isShell(blockId: String?) = layers.any { layer -> layer.blocks.any { it.id == blockId && it.isShell } }
 
     /** The window's label, unless Rex generated it, when the program's own title says more. */
     fun displayTitle(titles: Map<String, String>): String {
         val generated = label.isEmpty() || GENERATED_LABEL.matches(label)
         if (!generated) return label
-        val block = focusedBlockId ?: blocks.firstOrNull()?.id
-        return block?.let { titles[it] } ?: blocks.firstOrNull()?.label?.ifEmpty { null } ?: "Window"
+        val block = focusedBlock ?: blocks.firstOrNull() ?: return "Window"
+        return titles[block.id]?.ifEmpty { null } ?: block.label.ifEmpty { null }
+            ?: block.windowType?.takeUnless { it == WindowType.Shell }?.title
+            ?: "Window"
     }
 
     private companion object {
@@ -113,6 +136,7 @@ data class SessionView(
 ) {
     val activeWindow: WindowView? get() = windows.firstOrNull { it.id == activeWindowId } ?: windows.firstOrNull()
     fun windowOf(blockId: String) = windows.firstOrNull { w -> w.blocks.any { it.id == blockId } }
+    fun isShell(blockId: String) = windows.any { it.isShell(blockId) }
 }
 
 private val VERSION_NAME = Regex("""\d+(\.\d+)+""")
@@ -240,6 +264,7 @@ private fun parseBlock(block: JsonObject): BlockInfo? = BlockInfo(
     creator = block["creator_name"].str().orEmpty(),
     flavor = block["flavor"].str().orEmpty(),
     owner = block["owner"].str(),
+    terminalUi = block["ui"].arr().orEmpty().any { it.str() == "terminal" },
 )
 
 private fun parseLayer(e: JsonElement?): LayerView? {
