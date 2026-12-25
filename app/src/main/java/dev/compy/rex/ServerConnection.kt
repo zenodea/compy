@@ -5,7 +5,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -191,7 +194,10 @@ class ServerConnection(
     @Volatile private var attempt: RexControl? = null
     private val connectLock = Any()
     @Volatile private var retries = 0
-    @Volatile private var wanted = false
+    private var wanted = false
+    private var activeTransfers = 0
+    private var stopped = false
+    @Volatile private var streamsPaused = false
 
     private val attached = ConcurrentHashMap.newKeySet<String>()
     /** The control API revision the server agreed to on this connection. */
@@ -207,61 +213,139 @@ class ServerConnection(
     private val viewFetches = ConcurrentHashMap<String, Job>()
     private val owned = ConcurrentHashMap<String, String>()
 
-    fun connect() {
+    fun connect(): Unit = synchronized(connectLock) {
+        if (stopped) return
         wanted = true
         if (connectJob?.isActive == true || control != null) return
         startConnecting()
     }
 
-    /** Called when the app returns or the network changes, to skip any retry delay. */
-    fun retryNow() {
+    /** A socket can look connected for minutes after a network change. Check it before trusting it. */
+    fun retryNow(): Unit = synchronized(connectLock) {
+        if (stopped) return
         wanted = true
-        if (control != null) return
         retries = 0
-        connectJob?.cancel()
-        startConnecting()
+        val c = control
+        if (c == null) {
+            if (attempt == null) startConnecting()
+            return
+        }
+        scope.launch { probe(c) }
+    }
+
+    private suspend fun probe(c: RexControl) {
+        try {
+            c.call("session.list", timeoutMs = PROBE_TIMEOUT_MS)
+            return
+        } catch (_: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+        } catch (e: RexError) {
+            // A refusal still proves the socket works.
+            if (e.code != "disconnected") return
+        }
+        synchronized(connectLock) {
+            if (control !== c) return
+            control = null
+            _prompt.value = null
+            c.abandon()
+            startConnecting()
+        }
     }
 
     /**
      * Leaves the server without ending the client, so a return within a minute resumes it and
      * everything it was attached to.
      */
-    fun pause() {
+    fun pause(): Unit = synchronized(connectLock) {
         wanted = false
+        pauseStreams()
+        disconnectIfIdle()
+    }
+
+    private fun disconnectIfIdle() {
+        if (wanted || activeTransfers > 0 || stopped) return
         connectJob?.cancel()
-        val c = control
         control = null
+        attempt?.abandon()
         attempt = null
         _prompt.value = null
-        releaseIdleTerminals()
-        terminals.values.forEach { it.pause() }
-        c?.abandon()
         _state.value = ConnectionState.Offline("Paused")
+    }
+
+    /** An explicit upload or notification reply needs control, not a running terminal stream. */
+    private suspend fun withControl(checkSocket: Boolean = false, action: suspend () -> Unit) {
+        val existing = synchronized(connectLock) {
+            if (stopped) throw RexError("disconnected", "Server removed", 0)
+            activeTransfers++
+            if (attempt == null) startConnecting()
+            control
+        }
+        try {
+            if (checkSocket && existing != null) probe(existing)
+            withTimeoutOrNull(15_000) { state.first { it == ConnectionState.Connected } }
+                ?: throw RexError("timeout", SLOW_ANSWER, 0)
+            action()
+        } finally {
+            synchronized(connectLock) {
+                activeTransfers--
+                disconnectIfIdle()
+            }
+        }
     }
 
     /**
      * Stops streaming terminal output but stays connected for events, which is all alerts need.
      * Terminals resume from where they were when [resumeStreams] is called.
      */
-    fun pauseStreams() {
+    fun pauseStreams(): Unit = synchronized(holdLock) {
+        streamsPaused = true
         releaseIdleTerminals()
         terminals.values.forEach { it.pause() }
     }
 
-    fun resumeStreams() {
-        terminals.values.forEach { it.reconnect() }
+    fun resumeStreams(): Unit = synchronized(holdLock) {
+        streamsPaused = false
+        if (state.value == ConnectionState.Connected) terminals.values.forEach { it.reconnect() }
+        if (views.value.isNotEmpty()) learnHostTheme()
     }
 
-    /** Sends a reply typed in a notification to a pane, followed by Enter. */
-    suspend fun sendReply(sessionId: String, blockId: String, text: String) {
-        val c = control ?: throw RexError("disconnected", "Not connected to ${_label.value}", 0)
+    suspend fun sendNotificationReply(sessionId: String, blockId: String, text: String, beforePaste: () -> Unit) = withControl(checkSocket = true) {
+        sendMessage(sessionId, blockId, text, enter = true, beforePaste = beforePaste)
+    }
+
+    suspend fun sendReply(sessionId: String, blockId: String, text: String) =
+        sendMessage(sessionId, blockId, text, enter = true)
+
+    /** Wait for the paste acknowledgement before sending Enter. Never replay either operation. */
+    suspend fun sendMessage(sessionId: String, blockId: String, text: String, enter: Boolean, beforePaste: () -> Unit = {}) {
+        val c = control?.takeIf { state.value == ConnectionState.Connected }
+            ?: throw RexError("disconnected", "Not connected to ${_label.value}", 0)
         ensureAttached(sessionId)
-        c.call("block.event", pasteEvent(sessionId, blockId, text))
-        c.call("client.key", ids(sessionId, blockId) { put("key", RexKey.ENTER.toJson()) })
+        currentCoroutineContext().ensureActive()
+        if (control !== c) throw RexError("disconnected", "Connection changed before sending", 0)
+        if (text.isNotEmpty()) {
+            beforePaste()
+            try {
+                c.call("block.event", pasteEvent(sessionId, blockId, text))
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (e is RexError && e.code != "disconnected") throw e
+                throw RexError("unconfirmed", "Paste may have arrived. Check the pane before trying again.", 0)
+            }
+        }
+        if (!enter) return
+        try {
+            c.call("client.key", ids(sessionId, blockId) { put("key", RexKey.ENTER.toJson()) })
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            val prefix = if (text.isEmpty()) "" else "Text pasted, but "
+            throw RexError("unconfirmed", "${prefix}Enter wasn't confirmed. Check the pane before trying again.", 0)
+        }
     }
 
     /** Ends the client on the server and forgets all local state. */
-    fun shutdown() {
+    fun shutdown(): Unit = synchronized(connectLock) {
+        stopped = true
         wanted = false
         connectJob?.cancel()
         learnJob?.cancel()
@@ -276,10 +360,11 @@ class ServerConnection(
         terminals.values.forEach { it.stop() }
         terminals.clear()
         forwards.stopAll()
+        attempt?.close()
         attempt = null
-        control?.close()
         control = null
         undo.shutdown()
+        _state.value = ConnectionState.Offline("Server removed")
     }
 
     private fun startConnecting(): Unit = synchronized(connectLock) {
@@ -293,8 +378,8 @@ class ServerConnection(
         )
         self[0] = c
         attempt = c
+        _state.value = ConnectionState.Connecting
         connectJob = scope.launch {
-            _state.value = ConnectionState.Connecting
             try {
                 val welcome = c.open(reconnectToken)
                 synchronized(connectLock) {
@@ -313,18 +398,23 @@ class ServerConnection(
                 }
                 if (!welcome.resumed) attached.clear()
                 bootstrap(c)
-                retries = 0
-                _state.value = ConnectionState.Connected
+                synchronized(connectLock) {
+                    if (attempt !== c) return@launch
+                    retries = 0
+                    _state.value = ConnectionState.Connected
+                }
                 val live = _sessions.value.map { it.id }.toSet()
                 terminals.entries.toList().forEach { (block, terminal) ->
                     if (terminal.sessionId !in live) {
                         // The session ended while we were away, such as after a server restart.
                         terminals.remove(block)
                         terminal.stop()
-                    } else {
-                        // One pane failing shouldn't take the whole connection down with it.
+                    } else if (!streamsPaused) {
+                        // A pause can arrive while the attachment request is in flight.
                         runCatching { ensureAttached(terminal.sessionId) }
-                        terminal.reconnect()
+                        synchronized(holdLock) {
+                            if (!streamsPaused && control === c) terminal.reconnect()
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -351,14 +441,16 @@ class ServerConnection(
         control = null
         // A question belongs to the connection it came over, and its answer could go nowhere now.
         _prompt.value = null
-        if (!wanted) return
+        if (!wanted && activeTransfers == 0) return
         _state.value = ConnectionState.Offline(reason)
         val wait = minOf(30_000L, 1_000L shl minOf(retries, 5))
         retries++
         connectJob?.cancel()
         connectJob = scope.launch {
             delay(wait)
-            if (wanted && control == null) startConnecting()
+            synchronized(connectLock) {
+                if ((wanted || activeTransfers > 0) && attempt == null) startConnecting()
+            }
         }
     }
 
@@ -391,7 +483,7 @@ class ServerConnection(
      * through a few until one does. Streams opened just for this are closed afterwards.
      */
     fun learnHostTheme() {
-        if (_hostTheme.value != null || learnJob?.isActive == true) return
+        if (streamsPaused || _hostTheme.value != null || learnJob?.isActive == true) return
         learnJob = scope.launch {
             val blocks = _views.value.values.flatMap { view ->
                 view.windows.flatMap { window ->
@@ -399,7 +491,7 @@ class ServerConnection(
                 }
             }
             for ((sessionId, blockId) in blocks.take(MAX_THEME_PROBES)) {
-                if (_hostTheme.value != null) return@launch
+                if (streamsPaused || _hostTheme.value != null) return@launch
                 val temporary = !terminals.containsKey(blockId)
                 terminal(sessionId, blockId)
                 var waited = 0L
@@ -830,7 +922,7 @@ class ServerConnection(
     }
 
     /** The live terminal for a block, connecting its stream on first use. */
-    fun terminal(sessionId: String, blockId: String): TerminalSession =
+    fun terminal(sessionId: String, blockId: String): TerminalSession = synchronized(holdLock) {
         terminals.computeIfAbsent(blockId) {
             TerminalSession(
                 sessionId, blockId, http, config.base, scope,
@@ -859,8 +951,9 @@ class ServerConnection(
                     terminals.values.forEach { it.hostColorsChanged() }
                 },
                 hostFallback = { _hostTheme.value },
-            ).also { it.start() }
+            ).also { if (!streamsPaused) it.start() }
         }
+    }
 
     /**
      * Takes a terminal for a pane on screen. While any pane holds it, it keeps streaming. Once the
@@ -1483,6 +1576,14 @@ class ServerConnection(
      */
     suspend fun upload(sessionId: String, blockId: String, files: List<UploadFile>, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
         if (files.isEmpty()) return
+        try {
+            withControl { uploadFiles(sessionId, blockId, files, onProgress) }
+        } finally {
+            files.forEach { runCatching { it.discard() } }
+        }
+    }
+
+    private suspend fun uploadFiles(sessionId: String, blockId: String, files: List<UploadFile>, onProgress: (Long, Long) -> Unit) {
         val c = control ?: throw RexError("disconnected", "Not connected to ${_label.value}", 0)
         if (apiRevision < UPLOAD_API_REVISION) throw RexError("not_supported", uploadRefusal(RexError("method_not_found", "", 0)), 0)
         ensureAttached(sessionId)
@@ -1525,7 +1626,6 @@ class ServerConnection(
             }
         } finally {
             streams.forEach { it.cancel() }
-            files.forEach { runCatching { it.discard() } }
         }
     }
 
@@ -1557,6 +1657,7 @@ class ServerConnection(
 
     private companion object {
         const val SLOW_ANSWER = "The server took too long to answer"
+        private const val PROBE_TIMEOUT_MS = 3_000L
         const val MAX_THEME_PROBES = 6
         /** Panes left recently whose terminals stay warm. */
         private const val MAX_IDLE_TERMINALS = 4

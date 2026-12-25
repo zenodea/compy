@@ -17,10 +17,15 @@ import dev.compy.CompyApp
 import dev.compy.MainActivity
 import dev.compy.R
 import dev.compy.rex.ProgramStatus
+import dev.compy.rex.RexError
 import dev.compy.rex.ServerConnection
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import java.time.Instant
 import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 object AlertChannels {
     const val WATCHING = "watching"
@@ -67,10 +72,30 @@ internal fun shouldAlert(previous: ProgramStatus?, status: ProgramStatus, now: I
 
 private const val FINISHED_RECENT_SECONDS = 600L
 
+/** A reply may be a password. Keep it out of notification extras, history and persistent storage. */
+internal class UnsentReplies {
+    private class Draft(val token: String, val text: String)
+    private val drafts = ConcurrentHashMap<String, Draft>()
+
+    fun save(block: String, text: String): String {
+        val token = UUID.randomUUID().toString()
+        drafts[block] = Draft(token, text)
+        return token
+    }
+
+    fun take(block: String, token: String): String? {
+        val draft = drafts[block] ?: return null
+        return if (draft.token == token && drafts.remove(block, draft)) draft.text else null
+    }
+
+    fun clear(block: String) { drafts.remove(block) }
+}
+
 /** Turns program status changes into notifications, and clears them when no longer relevant. */
 class AlertNotifier(private val context: Context, private val app: AppState) {
     private val seen = context.getSharedPreferences("alerts", Context.MODE_PRIVATE)
     private val manager = NotificationManagerCompat.from(context)
+    internal val replies = UnsentReplies()
 
     suspend fun watch(connection: ServerConnection) {
         AlertChannels.create(context)
@@ -93,12 +118,14 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
 
     private fun handle(connection: ServerConnection, block: String, before: ProgramStatus?, status: ProgramStatus) {
         if (alertKind(status) == null) {
+            if (seen.contains(block)) seen.edit().remove(block).apply()
             cancel(block)
             return
         }
         // The server's timestamp identifies a report, so restarts don't repeat old alerts.
         val key = "${status.state}|${status.updatedAt}"
         if (seen.getString(block, null) == key) return
+        replies.clear(block)
         seen.edit().putString(block, key).apply()
         // After it is recorded as seen, so unmuting a window doesn't bring up what it missed.
         if (!shouldAlert(before, status, Instant.now()) || isOnScreen(connection, block) || app.isMuted(connection, block)) return
@@ -106,7 +133,7 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
     }
 
     private fun isOnScreen(connection: ServerConnection, block: String): Boolean {
-        if (!app.foreground.value) return false
+        if (!app.foreground.value || !app.workspaceShown) return false
         val selected = app.selection.value ?: return false
         if (selected.serverId != connection.config.id) return false
         return connection.views.value[selected.sessionId]?.activeWindow?.shownBlocks?.any { it.id == block } == true
@@ -139,6 +166,7 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
         serverId: String,
         sessionId: String,
         urgent: Boolean,
+        retry: String? = null,
     ) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val request = block.hashCode()
@@ -151,13 +179,16 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
                 .putExtra(MainActivity.EXTRA_BLOCK, block),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val report = seen.getString(block, null)
+        val target = Intent(context, AlertReplyReceiver::class.java)
+            .putExtra(MainActivity.EXTRA_SERVER, serverId)
+            .putExtra(MainActivity.EXTRA_SESSION, sessionId)
+            .putExtra(MainActivity.EXTRA_BLOCK, block)
+            .putExtra(EXTRA_QUESTION, body)
+            .putExtra(EXTRA_WHERE, where)
+            .putExtra(EXTRA_REPORT, report)
         val replyIntent = PendingIntent.getBroadcast(
-            context, request,
-            Intent(context, AlertReplyReceiver::class.java)
-                .setAction("reply-$block")
-                .putExtra(MainActivity.EXTRA_SERVER, serverId)
-                .putExtra(MainActivity.EXTRA_SESSION, sessionId)
-                .putExtra(MainActivity.EXTRA_BLOCK, block),
+            context, request, target.setAction("reply-$serverId-$block-$report"),
             // Inline replies have to fill in the intent, so this one must stay mutable.
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
@@ -175,6 +206,15 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(open)
             .setAutoCancel(true)
+            .apply {
+                if (retry != null) {
+                    val resend = PendingIntent.getBroadcast(
+                        context, request, target.setAction("retry-$retry").putExtra(EXTRA_RETRY, retry),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
+                    )
+                    addAction(NotificationCompat.Action.Builder(0, "Retry reply", resend).setAuthenticationRequired(true).build())
+                }
+            }
             .addAction(reply)
             .setCategory(if (urgent) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS)
             .setPriority(if (urgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
@@ -192,6 +232,7 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
     }
 
     fun cancel(block: String) {
+        replies.clear(block)
         manager.cancel(block, NOTIFICATION_ID)
     }
 
@@ -214,36 +255,71 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
         runCatching { manager.notify(block, NOTIFICATION_ID, notification) }
     }
 
-    /** Reports that a reply couldn't be sent, keeping the notification so nothing gets lost. */
-    fun replyFailed(block: String, serverId: String, sessionId: String, reason: String) {
-        postNotification(block, AlertChannels.NEEDS_YOU, "Couldn't send your reply", reason, "Tap to open the pane", serverId, sessionId, urgent = false)
+    fun isCurrent(block: String, intent: Intent): Boolean =
+        intent.getStringExtra(EXTRA_REPORT)?.let { it == seen.getString(block, null) } ?: true
+
+    /** Only offer a retry when no paste may have reached the pane. */
+    fun replyFailed(block: String, serverId: String, sessionId: String, intent: Intent, title: String, unsent: String?) {
+        if (!isCurrent(block, intent)) return
+        val retry = unsent?.let { replies.save(block, it) }
+        if (retry != null) app.scope.launch {
+            delay(RETRY_LIFETIME_MS)
+            replies.take(block, retry)
+        }
+        postNotification(
+            block, AlertChannels.NEEDS_YOU, title,
+            intent.getStringExtra(EXTRA_QUESTION) ?: "Tap to open the pane",
+            intent.getStringExtra(EXTRA_WHERE).orEmpty(), serverId, sessionId, urgent = false, retry = retry,
+        )
     }
 
     private companion object {
         const val NOTIFICATION_ID = 2
         const val REPLY_CONFIRM_MS = 3_000L
+        const val RETRY_LIFETIME_MS = 5 * 60_000L
     }
 }
+
+private const val EXTRA_RETRY = "retry"
+private const val EXTRA_REPORT = "report"
+private const val EXTRA_QUESTION = "question"
+private const val EXTRA_WHERE = "where"
 
 /** Sends text typed into a notification to its pane. */
 class AlertReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_TEXT)?.toString()
-        val server = intent.getStringExtra(MainActivity.EXTRA_SERVER)
-        val session = intent.getStringExtra(MainActivity.EXTRA_SESSION)
-        val block = intent.getStringExtra(MainActivity.EXTRA_BLOCK)
-        if (text.isNullOrEmpty() || server == null || session == null || block == null) return
+        val server = intent.getStringExtra(MainActivity.EXTRA_SERVER) ?: return
+        val session = intent.getStringExtra(MainActivity.EXTRA_SESSION) ?: return
+        val block = intent.getStringExtra(MainActivity.EXTRA_BLOCK) ?: return
         val app = (context.applicationContext as CompyApp).state
+        val notifier = app.notifier
+        if (!notifier.isCurrent(block, intent)) return
+        val retry = intent.getStringExtra(EXTRA_RETRY)
+        val text = if (retry == null) {
+            RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_TEXT)?.toString()
+        } else notifier.replies.take(block, retry)
+        if (text.isNullOrEmpty()) {
+            if (retry != null) notifier.replyFailed(block, server, session, intent, "Reply expired. Please type it again.", null)
+            return
+        }
+        notifier.replies.clear(block)
         val pending = goAsync()
         app.scope.launch {
+            var pasting = false
             try {
-                val connection = app.connections.value[server] ?: error("This server is no longer in Compy")
-                // Android gives a broadcast about ten seconds, and a reply is three calls to the server.
-                withTimeoutOrNull(REPLY_DEADLINE_MS) { connection.sendReply(session, block, text) }
-                    ?: error("The server took too long to answer")
-                app.notifier.replySent(block)
+                // A cold process may still be loading saved servers. The entire broadcast has about ten seconds.
+                withTimeoutOrNull(REPLY_DEADLINE_MS) {
+                    val connection = app.connections.first { server in it }.getValue(server)
+                    connection.sendNotificationReply(session, block, text) {
+                        check(notifier.isCurrent(block, intent))
+                        pasting = true
+                    }
+                } ?: error("Reply timed out")
+                if (notifier.isCurrent(block, intent)) notifier.replySent(block)
             } catch (e: Exception) {
-                app.notifier.replyFailed(block, server, session, e.message ?: "Compy isn't connected")
+                val uncertain = pasting && (e !is RexError || e.code == "unconfirmed")
+                val title = if (uncertain) "Reply not confirmed. Check the pane." else "Reply not sent. Retry within 5 minutes."
+                notifier.replyFailed(block, server, session, intent, title, if (uncertain) null else text)
             } finally {
                 pending.finish()
             }
