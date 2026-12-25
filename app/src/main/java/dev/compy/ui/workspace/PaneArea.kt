@@ -52,6 +52,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Remove
@@ -109,6 +110,7 @@ import dev.compy.rex.LayerView
 import dev.compy.rex.LayoutNode
 import dev.compy.rex.stream.TerminalSession
 import dev.compy.rex.WindowView
+import dev.compy.rex.WindowType
 import dev.compy.term.CopyState
 import dev.compy.term.TerminalLook
 import dev.compy.term.TerminalView
@@ -299,6 +301,7 @@ fun PaneArea(
                     TerminalPane(
                         controller = controller,
                         blockId = blockId,
+                        type = tiled?.blocks?.firstOrNull { it.id == blockId }?.windowType,
                         extent = extent,
                         focused = blockId == controller.focusedBlockId,
                         showFocusRing = multiple,
@@ -587,6 +590,7 @@ private fun FloatingLayer(
                                 TerminalPane(
                                     controller = controller,
                                     blockId = blockId,
+                                    type = layer.blocks.firstOrNull { it.id == blockId }?.windowType,
                                     extent = extent,
                                     focused = blockId == controller.focusedBlockId,
                                     showFocusRing = inner.size > 1,
@@ -1257,6 +1261,7 @@ internal fun WorkspaceController.hasChatAgent(blockId: String): Boolean {
 fun TerminalPane(
     controller: WorkspaceController,
     blockId: String,
+    type: WindowType?,
     focused: Boolean,
     showFocusRing: Boolean,
     interactive: Boolean,
@@ -1271,6 +1276,16 @@ fun TerminalPane(
     val app = controller.app
     val density = LocalDensity.current
     val look = LocalPaneLook.current
+    val handle = if (handleSpace) look.handleSpace else 0.dp
+    if (type == WindowType.Markdown && blockId !in controller.markdownTerminals) {
+        val ringColor = MaterialTheme.colorScheme.primary
+        MarkdownPane(controller, blockId, interactive, focused, onTapped,
+            Modifier.fillMaxSize().clip(look.shape).focusRing(look.shape, ringColor) {
+                if (focused && showFocusRing) 1f else 0f
+            }.padding(top = handle),
+        )
+        return
+    }
     val settings by app.settings.collectAsStateWithLifecycle()
     val fonts by app.fonts.collectAsStateWithLifecycle()
     val session = rememberTerminal(controller, blockId)
@@ -1329,7 +1344,7 @@ fun TerminalPane(
                 view.interactive = interactive && !chat
                 // Under a chat the terminal can't be typed into, and still has the pane's size.
                 view.sizing = interactive
-                view.topSpace = if (handleSpace) with(density) { look.handleSpace.toPx() } else 0f
+                view.topSpace = with(density) { handle.toPx() + if (type == WindowType.Web) 40.dp.toPx() else 0f }
                 view.keepSize = settings.sizeModes[controller.sessionId] == SizeMode.Keep
                 view.paneFocused = focused && interactive && !chat && !controller.editing
                 view.fontSizeSp = fontSize
@@ -1343,7 +1358,18 @@ fun TerminalPane(
                 view.bind(null)
             },
         )
-        val chatTop = if (chat && handleSpace) look.handleSpace else 0.dp
+        if (type == WindowType.Web && interactive && focused) {
+            BrowserToolbar(controller, blockId, Modifier.align(Alignment.TopCenter).padding(top = handle))
+        }
+        if (type == WindowType.Markdown && interactive) {
+            Box(Modifier.align(Alignment.TopEnd).padding(top = handle).padding(6.dp)) {
+                RoundButton(Icons.Rounded.Description, "Read Markdown", size = 36.dp) {
+                    keyboard?.hide()
+                    controller.markdownTerminals.remove(blockId)
+                }
+            }
+        }
+        val chatTop = if (chat) handle else 0.dp
         // Chat and terminal swap with a fade-through: one goes, then the other comes, never both
         // half seen at once.
         AnimatedVisibility(chat, enter = chatSwap.targetContentEnter, exit = chatSwap.initialContentExit) {
@@ -1378,7 +1404,11 @@ fun TerminalPane(
         if (showControls) {
             PaneButtons(
                 controller, blockId, WindowInsets.isImeVisible,
-                Modifier.align(Alignment.BottomCenter).padding(end = if (resizeCorner) 36.dp else 0.dp),
+                // Renux keeps its URL prompt on the last terminal row.
+                Modifier.align(Alignment.BottomCenter).padding(
+                    end = if (resizeCorner) 36.dp else 0.dp,
+                    bottom = if (type == WindowType.Web) (fontSize * 1.6f).dp else 0.dp,
+                ),
             )
         }
         // While looking back through history, one tap returns to the newest line.

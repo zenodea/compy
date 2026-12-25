@@ -7,6 +7,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
@@ -132,8 +136,12 @@ fun ProgramTile(names: List<String>, modifier: Modifier = Modifier, size: Dp = 2
                 }
                 else -> {
                     val icon = when (type) {
-                        WindowType.Browser -> Icons.Rounded.Folder
-                        WindowType.Viewer -> Icons.Rounded.Description
+                        WindowType.Browser, WindowType.Yazi -> Icons.Rounded.Folder
+                        WindowType.Nvim -> Icons.Rounded.Edit
+                        WindowType.Lazygit -> Icons.Rounded.AccountTree
+                        WindowType.System -> Icons.Rounded.MonitorHeart
+                        WindowType.Web -> Icons.Rounded.Language
+                        WindowType.Viewer, WindowType.Markdown -> Icons.Rounded.Description
                         else -> Icons.Rounded.Terminal
                     }
                     Icon(icon, null, Modifier.size(glyphSize), tint = scheme.onSurfaceVariant)

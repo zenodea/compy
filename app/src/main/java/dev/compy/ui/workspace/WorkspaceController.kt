@@ -31,6 +31,7 @@ import dev.compy.rex.KeyChords
 import dev.compy.rex.RexKey
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.SessionView
+import dev.compy.rex.WindowType
 import dev.compy.rex.agent.TranscriptFeed
 import dev.compy.rex.neighbor
 import dev.compy.rex.hostSetupCommand
@@ -74,6 +75,13 @@ class WorkspaceController(
     internal val selection = Selection(connection.config.id, sessionId)
     var finding by mutableStateOf(false)
     var paletteOpen by mutableStateOf(false)
+    internal val markdownTerminals = mutableStateMapOf<String, Unit>()
+    internal fun readingMarkdown(block: String?): Boolean {
+        if (block == null || block in markdownTerminals) return false
+        return connection.views.value[sessionId]?.windowOf(block)?.blocks?.any {
+            it.id == block && it.windowType == WindowType.Markdown
+        } == true
+    }
     var chatInput by mutableStateOf<String?>(null)
     val editing get() = finding || chatInput != null
     private var focusedBlock by mutableStateOf<String?>(null)
@@ -248,6 +256,7 @@ class WorkspaceController(
 
     fun sendKey(key: RexKey, blockId: String? = focusedBlockId) {
         val block = blockId ?: return
+        if (readingMarkdown(block)) return
         // A pane in copy mode takes the key bar's keys itself: arrows move its cursor, esc leaves.
         if (views[block]?.copyKey(key) == true) return
         if (shortcut(block, key, held = false)) return
@@ -371,6 +380,7 @@ class WorkspaceController(
     /** Sends typed text. Long text and multi-line text go as a paste, so it arrives in one piece. */
     fun sendText(text: String, blockId: String? = focusedBlockId) {
         val block = blockId ?: return
+        if (readingMarkdown(block)) return
         if (views[block]?.copyText(text) == true) return
         // Typed after the start of a sequence, or inside a mode, the text is keys for those.
         val forKeys = chords.pending || chords.mode != null
@@ -396,7 +406,7 @@ class WorkspaceController(
     }
 
     fun paste(text: String, blockId: String? = focusedBlockId) {
-        connection.paste(sessionId, blockId ?: return, text)
+        if (!readingMarkdown(blockId)) connection.paste(sessionId, blockId ?: return, text)
     }
 
     /** A paste of several lines that is waiting for the person to confirm it. */
@@ -413,6 +423,7 @@ class WorkspaceController(
      */
     fun pasteChecked(text: String, blockId: String? = focusedBlockId) {
         val block = blockId ?: return
+        if (readingMarkdown(block)) return
         val lines = text.trimEnd('\n', '\r').count { it == '\n' } + 1
         val whole = views[block]?.bracketedPaste == true
         if (lines > 1 && !whole && app.settings.value.pasteWarning) {
@@ -425,7 +436,7 @@ class WorkspaceController(
     fun confirmPaste() {
         val paste = pendingPaste ?: return
         pendingPaste = null
-        connection.paste(sessionId, paste.blockId, paste.text)
+        this.paste(paste.text, paste.blockId)
     }
 
     /**
@@ -435,6 +446,7 @@ class WorkspaceController(
      */
     fun pasteClipboard(blockId: String? = focusedBlockId) {
         val block = blockId ?: return
+        if (readingMarkdown(block)) return
         // Through the insert tray, which shows the upload's progress, as the key bar's paste does.
         if (insert?.pasteClipboardImage(InsertTarget(block)) == true) return
         clipboardText()?.takeIf { it.isNotEmpty() }?.let { pasteChecked(it, block) }

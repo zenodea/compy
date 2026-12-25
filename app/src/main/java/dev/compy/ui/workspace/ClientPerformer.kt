@@ -36,6 +36,13 @@ internal fun perform(command: ClientCommand, controller: WorkspaceController, ui
     val view = controller.shown(connection.views.value[sessionId])
     val window = view?.activeWindow
     val focused = controller.focusedBlockId
+    if (controller.readingMarkdown(focused)) {
+        when (command) {
+            ClientCommand.Paste, is ClientCommand.SendKey, is ClientCommand.CopyMode,
+            ClientCommand.Find, is ClientCommand.FindStep, ClientCommand.GoToDirectory, ClientCommand.InsertPath -> return false
+            else -> Unit
+        }
+    }
     val message = controller.showMessage
 
     fun focus(blockId: String) = controller.focus(blockId)

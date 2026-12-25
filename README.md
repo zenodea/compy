@@ -18,7 +18,18 @@ or a tablet, with live terminals drawn through libghostty-vt.
   come first. Close something by mistake and **Undo** brings it back as it was, for about a
   minute (Rex with API revision 20 or later). Hold a session's name to drag it up or down the
   list, and mute a window whose alerts you don't need. Hold a window in the session list to mark it unread.
-  Hold **+** in the overview to create a file browser or viewer if the server offers it.
+  Choose **More → New block** for a window or a split to the right or below. Hold **+** in the
+  overview to pick a window type. A tap on **+** still opens a terminal.
+- **Markdown.** Open a Markdown file for a rendered preview or switch to source. On hosts with
+  the [Renux plugin](https://github.com/zenodea/renux/blob/feat/browser-block/docs/blocks/README.md#native-blocks),
+  choose **Markdown** for a live document pane. Tap the filename to open another project file.
+- **Renux tools.** Neovim, Yazi, Lazygit and System monitor use their terminal interfaces. When a
+  plugin is missing, “Launch in terminal” requires the corresponding tool on the host. File browser
+  and File viewer appear when Rex offers them.
+- **Browser** shows the active Chromium tab from the [Renux browser block](https://github.com/zenodea/renux/blob/feat/browser-block/docs/blocks/browser.md)
+  over Kitty graphics. Keep the local Renux owner running on the host. Other attached clients can
+  see and control the same page. Use the link button to open the host’s address prompt, then enter
+  a full HTTP(S) URL in the pane. This is separate from **File browser**.
 - **Terminal controls.** Tap **⌘** at the bottom left of the focused terminal for commands or
   the keyboard at the bottom right to type. Extra keys appear only with the on-screen keyboard.
 - **App colors.** Pick a theme under **Settings → Appearance → App colors** to keep the same

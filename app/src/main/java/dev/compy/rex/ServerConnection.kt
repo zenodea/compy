@@ -1062,6 +1062,8 @@ class ServerConnection(
     /** Pastes into a block that may not be on screen, attaching to its session first. */
     fun pasteInto(sessionId: String, blockId: String, text: String, onError: (String) -> Unit = {}) = act(onError) { c ->
         ensureAttached(sessionId)
+        val block = _views.value[sessionId]?.windowOf(blockId)?.blocks?.firstOrNull { it.id == blockId }
+        if (block?.acceptsSharedText != true) throw RexError("unsupported", "This pane can’t receive shared text", 0)
         c.call("block.event", pasteEvent(sessionId, blockId, text))
     }
 
@@ -1205,32 +1207,29 @@ class ServerConnection(
 
     // Sessions, windows and layout.
 
-    private fun windowLayout(type: WindowType) = buildJsonObject {
-        put("block", buildJsonObject { put("flavor", type.flavor) })
-    }
+    private val shellLayout = BlockLaunch().layout()
 
-    private val shellLayout = windowLayout(WindowType.Shell)
+    internal suspend fun availableBlocks() = blockChoices(windowTypes(control?.call("block_creator.list")))
 
-    suspend fun availableWindowTypes() = windowTypes(control?.call("block_creator.list"))
-
-    /**
-     * A new shell that starts in the folder the pane [near] is in, as a new pane beside one is
-     * expected to, or in its home folder when that pane's folder can't be found out.
-     */
-    private suspend fun shellIn(sessionId: String, near: String?): JsonObject {
-        val block = near ?: return shellLayout
-        if (_views.value[sessionId]?.isShell(block) != true) return shellLayout
+    /** Launch beside the source pane, using only a directory reported by this host. */
+    private suspend fun layoutIn(sessionId: String, near: String?, launch: BlockLaunch = BlockLaunch()): JsonObject {
+        val block = near ?: return launch.layout()
+        if (launch.type == WindowType.Web) return launch.layout()
+        val source = _views.value[sessionId]?.windowOf(block)?.blocks?.find { it.id == block }
+        if (source == null && launch.type != WindowType.Shell) throw RexError("no_pane", "Source pane closed", 0)
+        if (source?.isShell != true) {
+            val cwd = when (source?.windowType) {
+                WindowType.Markdown, WindowType.Yazi, WindowType.Nvim, WindowType.System, WindowType.Lazygit ->
+                    runCatching { control?.callBlock(sessionId, block, "state") {}.obj()?.get("cwd").str() }.getOrNull()
+                else -> null
+            }
+            return launch.layout(cwd)
+        }
         // A shell without Rex's integration doesn't say where it is, but the server can still
         // tell, by listing the folder the pane is in.
         val folder = workingFolders[block]
             ?: runCatching { listDir(sessionId, block, ".", withFiles = false).path }.getOrNull()?.takeIf { it.startsWith("/") }
-            ?: return shellLayout
-        return buildJsonObject {
-            put("block", buildJsonObject {
-                put("flavor", WindowType.Shell.flavor)
-                put("options", buildJsonObject { put("cwd", folder) })
-            })
-        }
+        return launch.layout(folder)
     }
 
     /** The pane with the keyboard in a window of a session, or in the session's shown window. */
@@ -1280,11 +1279,14 @@ class ServerConnection(
         })
     }
 
-    fun newWindow(sessionId: String, onError: (String) -> Unit = {}, type: WindowType = WindowType.Shell) = act(onError) { c ->
+    internal fun newWindow(
+        sessionId: String, onError: (String) -> Unit = {}, launch: BlockLaunch = BlockLaunch(),
+        near: String? = focusedIn(sessionId),
+    ) = act(onError) { c ->
         ensureAttached(sessionId)
         c.call("session.new_window", buildJsonObject {
             put("session_id", sessionId)
-            put("layout", if (type == WindowType.Shell) shellIn(sessionId, focusedIn(sessionId)) else windowLayout(type))
+            put("layout", layoutIn(sessionId, near, launch))
         })
     }
 
@@ -1385,7 +1387,7 @@ class ServerConnection(
             put("session_id", sessionId)
             put("window_id", windowId)
             put("bounds", boundsArray(bounds))
-            put("layout", shellIn(sessionId, focusedIn(sessionId, windowId)))
+            put("layout", layoutIn(sessionId, focusedIn(sessionId, windowId)))
             put("focus", true)
         })
     }
@@ -1445,14 +1447,17 @@ class ServerConnection(
         c.call("session.focus_block", ids(sessionId, blockId))
     }
 
-    fun newSplit(sessionId: String, anchorBlockId: String, horizontal: Boolean, before: Boolean = false, onError: (String) -> Unit = {}) = act(onError) { c ->
+    internal fun newSplit(
+        sessionId: String, anchorBlockId: String, horizontal: Boolean, before: Boolean = false,
+        launch: BlockLaunch = BlockLaunch(), onError: (String) -> Unit = {},
+    ) = act(onError) { c ->
         ensureAttached(sessionId)
         c.call("session.new_split", buildJsonObject {
             put("session_id", sessionId)
             put("anchor_id", anchorBlockId)
             put("direction", if (horizontal) "horizontal" else "vertical")
             put("side", if (before) "before" else "after")
-            put("layout", shellIn(sessionId, anchorBlockId))
+            put("layout", layoutIn(sessionId, anchorBlockId, launch))
             put("focus", true)
         })
     }

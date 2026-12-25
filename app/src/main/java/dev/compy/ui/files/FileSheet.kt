@@ -326,7 +326,7 @@ private fun TextPreview(
             modes.SaveableStateProvider("preview") {
                 MarkdownDocument(
                     remember(preview) { preview.lines.joinToString("\n") },
-                    area.background(scheme.surface), heading, onOpenPath,
+                    area.background(scheme.surface), heading, onOpenPath = onOpenPath,
                 )
             }
         } else {

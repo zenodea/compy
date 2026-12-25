@@ -34,13 +34,22 @@ data class SessionSummary(val id: String, val label: String)
 
 enum class WindowType(val flavor: String, val title: String) {
     Shell("com.superlogical.terminal.shell", "Terminal"),
+    Yazi("dev.renux.yazi.browser", "Yazi"),
+    Nvim("dev.renux.nvim.editor", "Neovim"),
+    Lazygit("dev.renux.lazygit.repository", "Lazygit"),
     Browser("com.superlogical.fs.browser", "File browser"),
     Viewer("com.superlogical.viewer.file", "File viewer"),
+    Markdown("dev.renux.markdown.document", "Markdown"),
+    System("dev.renux.system.monitor", "System monitor"),
+    Web("dev.renux.web.browser", "Browser"),
 }
 
 internal fun windowTypes(result: JsonElement?): List<WindowType> {
     val flavors = result.obj()?.get("creators").arr().orEmpty().flatMap { creator ->
-        creator.obj()?.get("flavors").arr().orEmpty().mapNotNull { it.obj()?.get("flavor").str() }
+        val info = creator.obj() ?: return@flatMap emptyList()
+        val availability = info["availability"].obj()?.get("state").str()
+        if (availability != null && availability != "available") return@flatMap emptyList()
+        info["flavors"].arr().orEmpty().mapNotNull { it.obj()?.get("flavor").str() }
     }
     return WindowType.entries.filter { it.flavor in flavors }
 }
@@ -57,6 +66,8 @@ data class BlockInfo(
     val isShell get() = creator.endsWith(".terminal")
     // Older sessions omit ui for shells.
     val hasTerminalUi get() = isShell || terminalUi
+    // Markdown interprets ordinary letters (including q) as commands; browser input can target a page.
+    val acceptsSharedText get() = hasTerminalUi && windowType != WindowType.Markdown && windowType != WindowType.Web
 }
 
 sealed interface LayoutNode {

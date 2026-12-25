@@ -156,6 +156,7 @@ fun CommandPalette(
         }
     }
     val focused = controller.focusedBlockId
+    val reading = controller.readingMarkdown(focused)
     val paneCount = window?.blocks?.size ?: 0
     val zoomed = window?.zoomedBlockId != null
     val moves = paneCommands(controller, window, onGoTo, onRename, onMessage)
@@ -167,28 +168,34 @@ fun CommandPalette(
             })
         }
         moves.filter { it.first }.forEach { add(it.title, it.search, it.run) }
-        add("Find in terminal", "search scrollback text", onFind)
-        add("Copy last command's output", "output copy") {
-            if (controller.focusedView()?.copyLastOutput() != true) onMessage(TerminalView.NO_OUTPUT_MARKS)
+        if (!reading) {
+            add("Find in terminal", "search scrollback text", onFind)
+            add("Copy last command's output", "output copy") {
+                if (controller.focusedView()?.copyLastOutput() != true) onMessage(TerminalView.NO_OUTPUT_MARKS)
+            }
+            add("Jump to previous prompt", "scroll back shell") { controller.focusedView()?.jumpPrompt(-1) }
+            add("Jump to next prompt", "scroll forward shell") { controller.focusedView()?.jumpPrompt(1) }
+            add("Set up prompt jumps and copying output", "shell integration marks osc 133 zsh bash fish") {
+                controller.copyShellSetup()
+                onMessage("Copied a command. Paste it into a shell on the computer running Rex and press Enter.")
+            }
+            add("Quick look", "links files paths urls open browser screen") { controller.openQuickLook() }
         }
-        add("Jump to previous prompt", "scroll back shell") { controller.focusedView()?.jumpPrompt(-1) }
-        add("Jump to next prompt", "scroll forward shell") { controller.focusedView()?.jumpPrompt(1) }
-        add("Set up prompt jumps and copying output", "shell integration marks osc 133 zsh bash fish") {
-            controller.copyShellSetup()
-            onMessage("Copied a command. Paste it into a shell on the computer running Rex and press Enter.")
-        }
-        add("Quick look", "links files paths urls open browser screen") { controller.openQuickLook() }
         focused?.let { block ->
-            add("Paste", "clipboard picture image screenshot file attach upload") { controller.pasteClipboard(block) }
-            add("Copy mode", "select keyboard vim yank scrollback history cursor") { controller.copyMode(block) }
+            if (!reading) {
+                add("Paste", "clipboard picture image screenshot file attach upload") { controller.pasteClipboard(block) }
+                add("Copy mode", "select keyboard vim yank scrollback history cursor") { controller.copyMode(block) }
+            }
             add("Rename pane", "label name") { controller.sheet = WorkspaceController.Sheet.RenamePane(block) }
             if (paneCount > 1) {
                 add("Close other panes", "kill only") {
                     window?.blocks?.filter { it.id != block }?.forEach { connection.closeBlock(session, it.id, onMessage) }
                 }
             }
-            add("Save this pane to read offline", "history keep archive download export later") { controller.savePane(block) }
-            add("Share a picture of this pane", "screenshot image send export") { controller.sharePicture(block) }
+            if (!reading) {
+                add("Save this pane to read offline", "history keep archive download export later") { controller.savePane(block) }
+                add("Share a picture of this pane", "screenshot image send export") { controller.sharePicture(block) }
+            }
             if (window?.isShell(block) == true) {
                 add("Insert photo…", "picture image gallery upload attach send path") { controller.insert?.photos(InsertTarget(block)) }
                 add("Insert file…", "document upload attach send path") { controller.insert?.files(InsertTarget(block)) }
@@ -211,7 +218,7 @@ fun CommandPalette(
         }
         add("New window", "tab") { connection.newWindow(session, onMessage) }
         add("All windows", "overview tabs", onOverview)
-        focused?.let { block ->
+        if (!reading) focused?.let { block ->
             add("Open file…", "browse folder preview download save share files") { controller.files.browse(block, BrowseMode.Open) }
             add("Insert path…", "type file folder browse") { controller.files.browse(block, BrowseMode.Insert) }
             add("Go to directory…", "cd change folder browse") { controller.files.browse(block, BrowseMode.GoTo) }
@@ -221,7 +228,7 @@ fun CommandPalette(
         // Asks first, as ending it from anywhere else does.
         add("End session…", "close kill quit destroy") { controller.sheet = WorkspaceController.Sheet.EndSession }
     }
-    val all = own + keymap?.let { rexCommands(it, controller, onMessage, onClose) }.orEmpty()
+    val all = if (reading) own else own + keymap?.let { rexCommands(it, controller, onMessage, onClose) }.orEmpty()
     val shown = if (query.isBlank()) {
         all
     } else {

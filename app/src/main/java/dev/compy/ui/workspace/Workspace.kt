@@ -129,6 +129,7 @@ import dev.compy.rex.LayerView
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.SessionView
 import dev.compy.rex.WindowView
+import dev.compy.rex.WindowType
 import dev.compy.rex.asWindow
 import dev.compy.rex.paneUnder
 import dev.compy.ui.BoardRules
@@ -703,7 +704,9 @@ fun Workspace(
                             Column {
                                 UploadStrip(controller)
                                 val target = controller.focusedBlockId
-                                if (target != null && !controller.editing && !finding && !palette) {
+                                val reading = target != null && target !in controller.markdownTerminals &&
+                                    window?.blocks?.any { it.id == target && it.windowType == WindowType.Markdown } == true
+                                if (target != null && !reading && !controller.editing && !finding && !palette) {
                                     // Chat search and the message field both own their keyboard, not the shell.
                                     if (!app.chatShown(target, settings) || !controller.hasChatAgent(target)) KeyBar(controller)
                                 }
@@ -916,6 +919,7 @@ private fun CompactTopBar(
  */
 @Composable
 private fun SaveButton(controller: WorkspaceController, onOpenSaved: () -> Unit, filled: Boolean) {
+    if (controller.readingMarkdown(controller.focusedBlockId)) return
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHaptics.current
     var saved by remember { mutableStateOf(false) }
@@ -984,6 +988,8 @@ private fun ActionsMenu(
     onOpenDetached: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
+    if (picking) BlockPicker(controller, onMessage) { picking = false }
     val detached by controller.connection.detached.collectAsStateWithLifecycle()
     val detachedCount = detached[controller.sessionId]?.size ?: 0
     val portrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
@@ -1012,6 +1018,10 @@ private fun ActionsMenu(
                 },
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            DropdownMenuItem(
+                text = { Text("New block…") },
+                onClick = { open = false; picking = true },
+            )
             DropdownMenuItem(
                 text = { Text("Split right") },
                 enabled = focused != null,

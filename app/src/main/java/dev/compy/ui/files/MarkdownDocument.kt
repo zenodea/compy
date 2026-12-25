@@ -63,6 +63,7 @@ internal fun MarkdownDocument(
     source: String,
     modifier: Modifier = Modifier,
     heading: String? = null,
+    navigationRevision: String? = null,
     onOpenPath: ((String) -> Unit)? = null,
 ) {
     // Keep showing the last complete frame while a live document changes.
@@ -73,8 +74,8 @@ internal fun MarkdownDocument(
     val scheme = MaterialTheme.colorScheme
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    var jumped by rememberSaveable(heading) { mutableStateOf(false) }
-    LaunchedEffect(heading, page) {
+    var jumped by rememberSaveable(heading, navigationRevision) { mutableStateOf(false) }
+    LaunchedEffect(heading, navigationRevision, page) {
         if (heading != null && !jumped && page?.source == source) {
             val target = page.headingIndex(heading) ?: return@LaunchedEffect
             list.scrollToItem(target)

@@ -235,7 +235,7 @@ private fun ServerPanes(connection: ServerConnection, files: Boolean, onPick: (S
             val windows: List<WindowView> = views[session.id]?.windows.orEmpty()
             for (window in windows) {
                 val block = window.focusedBlock ?: continue
-                if (!block.hasTerminalUi || (files && !block.isShell)) continue
+                if (!block.acceptsSharedText || (files && !block.isShell)) continue
                 ListItem(
                     headlineContent = { Text(window.displayTitle(titles)) },
                     supportingContent = { Text(session.label) },
