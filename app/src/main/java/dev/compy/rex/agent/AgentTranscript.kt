@@ -519,12 +519,12 @@ fun chatMatches(entries: List<ChatEntry>, query: String): List<Int> {
 }
 
 /** The agents whose conversations Compy can show as a chat. */
-val CHAT_AGENT_NAMES = setOf("claude", "codex", "pi")
+val CHAT_AGENT_NAMES = setOf("claude", "codex", "pi", "rip")
 
 /** The parser for an agent the transcript action reported, or null for one Compy can't read yet. */
 fun transcriptParser(agent: String): TranscriptParser? = when (agent) {
     "claude" -> ClaudeTranscriptParser()
     "codex" -> CodexTranscriptParser()
-    "pi" -> PiTranscriptParser()
+    "pi", "rip" -> PiTranscriptParser()
     else -> null
 }

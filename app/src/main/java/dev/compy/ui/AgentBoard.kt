@@ -94,7 +94,7 @@ enum class BoardColumn(val title: String, val empty: String, val hint: String) {
  */
 internal object BoardRules {
     private val AGENTS = setOf(
-        "claude", "codex", "codex-cli", "opencode", "pi", "gemini", "cursor", "amp", "aider", "copilot",
+        "claude", "codex", "codex-cli", "opencode", "pi", "rip", "gemini", "cursor", "amp", "aider", "copilot",
         "goose", "crush", "droid", "qwen", "cline", "kiro",
     )
     private val SHELLS = setOf("zsh", "bash", "fish", "sh", "dash", "nu", "elvish", "xonsh", "pwsh")

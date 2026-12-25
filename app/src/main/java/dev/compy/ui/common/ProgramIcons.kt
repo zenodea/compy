@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.Typeface
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.compy.R
 import dev.compy.term.TerminalFonts
 
 /** Maps what a terminal is running to an icon name. */
@@ -91,7 +92,8 @@ fun ProgramTile(names: List<String>, modifier: Modifier = Modifier, size: Dp = 2
     val canvasIsDark = scheme.background.luminance() < 0.3f
     val match = remember(names) {
         names.firstNotNullOfOrNull { name ->
-            val vector = SimpleIconGlyphs[ProgramNames.slug(name)]
+            val vector = if (name == "rip") ProgramGlyph(R.drawable.prog_rip, 0xFF5B5BD6.toInt())
+                else SimpleIconGlyphs[ProgramNames.slug(name)]
             val font = FontGlyphs[name]
             if (vector != null || font != null) vector to font else null
         }

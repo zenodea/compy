@@ -183,6 +183,15 @@ class CodexTranscriptTest {
     }
 }
 
+class RipTranscriptTest {
+    @Test fun ripIsSelectableAndReadsPiMessages() {
+        assertTrue("rip" in CHAT_AGENT_NAMES)
+        val parser = requireNotNull(transcriptParser("rip"))
+        val line = """{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Done"}]}}"""
+        assertEquals(listOf(ChatEntry.Assistant("1:0", "Done")), parser.parse(line, "1"))
+    }
+}
+
 class PiTranscriptTest {
     private fun read(vararg lines: String): List<ChatEntry> {
         val parser = PiTranscriptParser()

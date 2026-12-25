@@ -222,8 +222,8 @@ class TranscriptFeed(
     }
 
     companion object {
-        /** The version of compy.lua this app carries, which knows Claude Code, Codex and Pi. */
-        const val COMPY_LUA_VERSION = 3
+        /** The version of compy.lua this app carries, which knows Claude Code, Codex, Pi and Rip. */
+        const val COMPY_LUA_VERSION = 4
         private const val POLL_MS = 1_500L
         private const val MAX_ENTRIES = 4_000
         private const val IMAGE_CACHE_BYTES = 16 * 1024 * 1024

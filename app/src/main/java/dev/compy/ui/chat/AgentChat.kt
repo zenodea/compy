@@ -185,7 +185,7 @@ fun AgentChat(
                     if (state.canUpdateHost && !controller.chatUpdateDismissed) UpdateLine(controller, blockId)
                     when {
                         status?.isBlocked == true -> AskingBar(status.message, onShowTerminal)
-                        // Escape is what stops Claude Code, Codex and Pi in the middle of their work.
+                        // Escape interrupts the running agent.
                         status?.isWorking == true -> WorkingLine(status.message) { controller.sendKey(RexKey("escape"), blockId) }
                     }
                     Composer(controller, blockId, feed)
@@ -723,7 +723,7 @@ private fun SetupNeeded(controller: WorkspaceController, blockId: String, update
         Text(if (update) "Update chat on this host" else "Set up chat on this host", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
         Text(
             if (update) {
-                "The computer running Rex has an older compy.lua, which doesn't know the agent in this pane. Chat now reads Claude Code, Codex and Pi."
+                "The computer running Rex has an older compy.lua, which doesn't know the agent in this pane. Chat now reads Claude Code, Codex, Pi and Rip."
             } else {
                 "Compy reads an agent's conversation through a small Rex action, which the computer running Rex has to load."
             },

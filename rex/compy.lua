@@ -1,5 +1,5 @@
 -- Compy for Rex: lets the Compy app show an agent's conversation as a chat.
--- It knows Claude Code, Codex and Pi.
+-- It knows Claude Code, Codex, Pi and Rip.
 --
 -- The app's chat screen copies a command that installs this file. By hand: put
 -- it next to your init.lua and load it from there:
@@ -15,7 +15,7 @@
 -- decides the file, and callers can't name one.
 
 local terminal = "com.superlogical.terminal"
-local VERSION = 3
+local VERSION = 4
 local DEFAULT_BYTES = 256 * 1024
 local MAX_BYTES = 1024 * 1024
 -- A line still longer than this after its blobs are taken out is left out.
@@ -39,7 +39,7 @@ local function base(path)
   return path and (path:match("([^/]+)$")) or nil
 end
 
-local AGENTS = { claude = "claude", codex = "codex", pi = "pi" }
+local AGENTS = { claude = "claude", codex = "codex", pi = "pi", rip = "rip" }
 
 -- Which agent a pane's foreground process is, from its name, argv[0] or script.
 local function agent_of(fg)
@@ -202,6 +202,26 @@ locators.codex = function(fg, home)
   return path, path and base(path)
 end
 
+local function session_folder(dir, cwd)
+  return dir .. "/--" .. (cwd:gsub("^[/\\]", ""):gsub("[/\\:]", "-")) .. "--"
+end
+
+-- Rip writes a .pid beside its active transcript. Never guess by recency: two panes
+-- in the same project can have different conversations.
+locators.rip = function(fg, home)
+  if not tonumber(fg.pid) or type(fg.cwd) ~= "string" or fg.cwd == "" then return nil end
+  local folder = session_folder(home .. "/.rip/sessions", fg.cwd)
+  local path = remembered("rip:" .. tostring(fg.pid) .. ":" .. folder, function()
+    for _, name in ipairs(run{ "ls", "-1", folder }) do
+      local stem = name:match("^([%w_%-]+)%.pid$")
+      if stem and tonumber(read_file(folder .. "/" .. name)) == tonumber(fg.pid) then
+        return folder .. "/" .. stem .. ".jsonl"
+      end
+    end
+  end)
+  return path, path and base(path)
+end
+
 -- Pi: <home>/sessions/--<the folder, with - for each / and :>--/<time>_<id>.jsonl. The
 -- session a pane is in is the newest file of its folder.
 locators.pi = function(fg, home)
@@ -211,7 +231,7 @@ locators.pi = function(fg, home)
     if held then return held end
     local cwd = fg.cwd
     if type(cwd) ~= "string" or cwd == "" then return nil end
-    local folder = dir .. "/--" .. (cwd:gsub("^[/\\]", ""):gsub("[/\\:]", "-")) .. "--"
+    local folder = session_folder(dir, cwd)
     local newest = run{ "sh", "-c", "ls -t " .. quote(folder) .. " 2>/dev/null | grep '\\.jsonl$' | head -n 1" }[1]
     return newest and (folder .. "/" .. newest) or nil
   end)
