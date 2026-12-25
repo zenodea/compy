@@ -78,7 +78,7 @@ data class SavedTheme(val foreground: Int, val background: Int, val cursor: Int,
 
 @Serializable
 data class Settings(
-    /** "host" colors the app from the Rex host's theme; "wallpaper" uses Material You. */
+    /** Match the terminal ("host"), use "wallpaper" or "compy", or pin a built-in or imported palette. */
     val appColors: String = "host",
     val hostThemes: Map<String, SavedTheme> = emptyMap(),
     /** The key each SSH host was trusted with, by the name OpenSSH would know the host as. */

@@ -37,6 +37,7 @@ import androidx.core.view.WindowCompat
 import dev.compy.data.Settings
 import dev.compy.rex.stream.TerminalColors
 import dev.compy.term.Themes
+import dev.compy.term.appPalette
 import dev.compy.term.terminalThemeId
 
 private val FallbackLight = lightColorScheme(primary = Color(0xFF006A75))
@@ -57,7 +58,7 @@ private val CompyTypography = Typography().let { t ->
     )
 }
 
-/** Compy's theme: colors from the Rex host when known, otherwise Material You. */
+/** Match the terminal or keep the interface colors independent of pane and host changes. */
 @Composable
 fun CompyTheme(settings: Settings, hostColors: TerminalColors?, content: @Composable () -> Unit) {
     val systemDark = isSystemInDarkTheme()
@@ -67,12 +68,11 @@ fun CompyTheme(settings: Settings, hostColors: TerminalColors?, content: @Compos
         else -> systemDark
     }
     val context = LocalContext.current
-    val target = remember(dark, settings.dynamicColor, settings.amoled, hostColors) {
-        if (hostColors != null) {
-            schemeFromTerminal(hostColors, settings.amoled)
-        } else {
-            wallpaperScheme(context, dark, settings.dynamicColor, settings.amoled)
-        }
+    val target = remember(dark, settings.appColors, settings.importedThemes, settings.dynamicColor, settings.amoled, hostColors) {
+        val palette = settings.appPalette(hostColors)
+        val dynamic = settings.dynamicColor && settings.appColors in listOf("host", "wallpaper")
+        if (palette != null) schemeFromTerminal(palette, settings.amoled)
+        else wallpaperScheme(context, dark, dynamic, settings.amoled)
     }
     // Fade to new colors instead of snapping, such as when a host's theme arrives.
     var scheme by remember { mutableStateOf(target) }

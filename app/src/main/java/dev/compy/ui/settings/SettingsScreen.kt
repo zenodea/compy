@@ -319,9 +319,34 @@ private fun SettingsList(app: AppState, onBack: () -> Unit, onEditKeyBar: () -> 
         LazyColumn(Modifier.weight(1f).navigationBarsPadding(), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 Group("Appearance") {
-                    Segments(listOf("host" to "Match terminal", "wallpaper" to "Wallpaper"), settings.appColors) { v -> update { it.copy(appColors = v) } }
+                    val options = remember(settings.importedThemes) {
+                        buildList {
+                            add("compy" to "Compy")
+                            add("host" to "Match terminal")
+                            add("wallpaper" to "Wallpaper")
+                            settings.importedThemes.asReversed().forEach { add(it.id to it.name) }
+                            Themes.builtIn.forEach { add(it.id to it.name) }
+                        }
+                    }
+                    val selected = options.firstOrNull { it.first == settings.appColors } ?: options.first()
+                    var open by remember { mutableStateOf(false) }
+                    Box {
+                        Row2("App colors", selected.second, onClick = { open = true })
+                        DropdownMenu(open, onDismissRequest = { open = false }) {
+                            options.forEach { (id, name) ->
+                                DropdownMenuItem(
+                                    text = { Text(name) },
+                                    leadingIcon = { RadioButton(selected.first == id, null) },
+                                    onClick = {
+                                        open = false
+                                        update { it.copy(appColors = id) }
+                                    },
+                                )
+                            }
+                        }
+                    }
                     AnimatedVisibility(
-                        settings.appColors == "wallpaper",
+                        selected.first == "wallpaper" || selected.first == "compy",
                         enter = expandVertically(motion()) + fadeIn(motion(MOTION_SHORT)),
                         exit = shrinkVertically(motion()) + fadeOut(motion(MOTION_SHORT)),
                     ) {

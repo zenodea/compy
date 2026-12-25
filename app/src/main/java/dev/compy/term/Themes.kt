@@ -150,6 +150,13 @@ object Themes {
     }
 }
 
+/** Only Match terminal follows the current pane. Removed imports fall back to Compy. */
+fun Settings.appPalette(terminal: TerminalColors?): TerminalColors? = when (appColors) {
+    "host" -> terminal
+    "compy", "wallpaper" -> null
+    else -> Themes.find(appColors, importedThemes)?.colors
+}
+
 /** The theme in use now: the light one while the phone is light, when one was chosen for each. */
 fun Settings.terminalThemeId(systemDark: Boolean): String =
     if (terminalThemeFollowsSystem && !systemDark) terminalThemeLight else terminalTheme

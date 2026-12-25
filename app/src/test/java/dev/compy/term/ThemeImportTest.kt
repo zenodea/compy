@@ -32,6 +32,24 @@ class ThemeImportTest {
     """.trimIndent()
 
     @Test
+    fun appColorsOnlyFollowTheTerminalWhenRequested() {
+        val imported = ok(ghostty)
+        val settings = dev.compy.data.Settings(importedThemes = listOf(imported))
+        val terminal = Themes.ENGINE_DEFAULT
+        assertEquals(terminal, settings.appPalette(terminal))
+        for (id in listOf("compy", "wallpaper")) {
+            assertEquals(null, settings.copy(appColors = id).appPalette(terminal))
+        }
+        for (id in listOf("nord", "dracula", imported.id)) {
+            val fixed = settings.copy(appColors = id)
+            val expected = Themes.find(id, settings.importedThemes)!!.colors.background
+            assertEquals(expected, fixed.appPalette(terminal)?.background)
+            assertEquals(expected, fixed.appPalette(null)?.background)
+        }
+        assertEquals(null, settings.copy(appColors = imported.id, importedThemes = emptyList()).appPalette(terminal))
+    }
+
+    @Test
     fun readsGhosttyThemes() {
         val t = ok(ghostty, "Dracula")
         assertEquals("Dracula", t.name)
