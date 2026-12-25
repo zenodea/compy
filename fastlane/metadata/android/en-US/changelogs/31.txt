@@ -1,0 +1,1 @@
+Open Renux blocks in windows or splits from More → New block. Read live Markdown, switch between rendered files and source, and control shared Chromium tabs on supported hosts. Smoother keyboard and pane motion, more room to drag new panes beside the title, and dialogs that wait for a tap before opening the keyboard.
