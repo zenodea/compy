@@ -118,6 +118,7 @@ import dev.compy.ui.ForwardingLinks
 import dev.compy.ui.chat.AgentChat
 import dev.compy.ui.chat.CHAT_AGENTS
 import dev.compy.ui.chat.ChatToggle
+import dev.compy.ui.keybar.PaneButtons
 import dev.compy.ui.common.LocalHaptics
 import dev.compy.ui.common.MOTION_SHORT
 import dev.compy.ui.common.Motion
@@ -591,6 +592,7 @@ private fun FloatingLayer(
                                     focused = blockId == controller.focusedBlockId,
                                     showFocusRing = inner.size > 1,
                                     interactive = enabled && shown,
+                                    resizeCorner = rect.x + rect.w >= 0.999f && rect.y + rect.h >= 0.999f,
                                     onTapped = {
                                         if (!front.value) connection.raiseLayer(sessionId, layer.id)
                                         onPaneTapped(blockId)
@@ -1240,6 +1242,7 @@ private fun BoxScope.ArrangeOverlay(
 }
 
 /** One terminal pane: the rounded surface, the terminal view and any connection notice. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TerminalPane(
     controller: WorkspaceController,
@@ -1249,6 +1252,7 @@ fun TerminalPane(
     interactive: Boolean,
     onTapped: () -> Unit,
     handleSpace: Boolean = false,
+    resizeCorner: Boolean = false,
     /** The pane's height with the keyboard away, which its terminal is sized by. */
     extent: PaneExtent? = null,
     /** Closed and on its way out, so it says nothing about its connection. */
@@ -1365,10 +1369,17 @@ fun TerminalPane(
             )
         }
         CopyModeOverlay(controller, blockId, copying.takeIf { interactive && !chat }, Modifier.align(Alignment.BottomCenter).padding(8.dp))
+        val showControls = focused && interactive && !chat && copying == null && !controller.editing
+        if (showControls) {
+            PaneButtons(
+                controller, blockId, WindowInsets.isImeVisible,
+                Modifier.align(Alignment.BottomCenter).padding(end = if (resizeCorner) 36.dp else 0.dp),
+            )
+        }
         // While looking back through history, one tap returns to the newest line.
         AnimatedVisibility(
             scrolledUp && interactive && !chat && copying == null,
-            Modifier.align(Alignment.BottomEnd).padding(10.dp),
+            Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = if (showControls) 54.dp else 6.dp),
             enter = fadeIn(motion(MOTION_SHORT)) + scaleIn(motion(MOTION_SHORT), initialScale = 0.7f),
             exit = fadeOut(motion(MOTION_SHORT)) + scaleOut(motion(MOTION_SHORT), targetScale = 0.7f),
         ) {

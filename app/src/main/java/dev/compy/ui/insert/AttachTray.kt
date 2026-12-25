@@ -103,8 +103,8 @@ class Attachment internal constructor(val uri: Uri, internal val temp: File?) {
 }
 
 /**
- * The photos and files added to the message being written to one pane, in the chat or the
- * composer. Each is sent as soon as it's added, all but the very end, so sending the message
+ * The photos and files added to a pane's chat. Each is sent as soon as it's added,
+ * all but the very end, so sending the message
  * doesn't wait on the bytes. Rex types a file's path when its end arrives, so the ends go when the
  * message is sent, one after another, and the message's words follow the paths: the agent gets
  * them as one message, just as if the files had been dropped on the terminal before typing.

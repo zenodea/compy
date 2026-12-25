@@ -59,7 +59,7 @@ fun <T> List<T>.moved(index: Int, forward: Boolean): List<T> {
 
 @Serializable
 data class KeyDef(
-    /** One of `key`, `sticky`, `text`, `paste`, `composer`, `keyboard`, `insert`. */
+    /** One of `key`, `sticky`, `text`, `paste`, `keyboard`, `insert`. */
     val kind: String,
     val label: String,
     val icon: String? = null,
@@ -181,8 +181,10 @@ fun Settings.bounded(): Settings {
     val over = sizeModes.size > MAX_REMEMBERED || collapsedSessions.size > MAX_REMEMBERED || zoomedSessions.size > MAX_REMEMBERED || paneFontSizes.size > MAX_REMEMBERED ||
         chatPanes.size > MAX_REMEMBERED || hostThemes.size > MAX_REMEMBERED || composerHistory.size > 30 || snippets.size > 50 ||
         recentFolders.size > MAX_RECENT_FOLDERS || mutedTabs.size > MAX_REMEMBERED
-    if (!over) return this
+    val retired = keyBarPages.any { page -> page.any { it.kind == "composer" } }
+    if (!over && !retired) return this
     return copy(
+        keyBarPages = if (retired) keyBarPages.map { page -> page.filterNot { it.kind == "composer" } } else keyBarPages,
         sizeModes = sizeModes.newest(MAX_REMEMBERED),
         collapsedSessions = collapsedSessions.newest(MAX_REMEMBERED),
         zoomedSessions = zoomedSessions.newest(MAX_REMEMBERED),
@@ -215,7 +217,6 @@ object DefaultKeyBar {
         KeyDef("key", "⌫", icon = "backspace", key = "backspace"),
         KeyDef("key", "⏎", icon = "enter", key = "enter"),
         KeyDef("paste", "Paste", icon = "paste"),
-        KeyDef("composer", "Compose", icon = "composer"),
         KeyDef("text", "/", text = "/"),
         KeyDef("text", "|", text = "|"),
         KeyDef("text", "-", text = "-"),
@@ -239,7 +240,6 @@ object DefaultKeyBar {
         "⌫" -> Info("Backspace", "Essentials")
         "del" -> Info("Delete", "Essentials")
         "Paste" -> Info("Paste", "Essentials")
-        "Compose" -> Info("Compose", "Essentials")
         "Attach" -> Info("Photo or file", "Essentials")
         "ctrl" -> Info("Control (latches)", "Modifiers")
         "opt" -> Info("Option (latches)", "Modifiers")
@@ -297,7 +297,9 @@ class SettingsStore(private val context: Context) {
 
     val servers: Flow<List<SavedServer>> = context.store.data.map { prefs -> decode<List<SavedServer>>(prefs[serversKey]).orEmpty() }
 
-    val settings: Flow<Settings> = context.store.data.map { prefs -> decode<Settings>(prefs[settingsKey]) ?: Settings() }
+    val settings: Flow<Settings> = context.store.data.map { prefs ->
+        (decode<Settings>(prefs[settingsKey]) ?: Settings()).bounded()
+    }
 
     suspend fun updateServers(change: (List<SavedServer>) -> List<SavedServer>) {
         context.store.edit { prefs -> prefs.change(serversKey, emptyList(), change) }

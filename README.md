@@ -17,11 +17,10 @@ or a tablet, with live terminals drawn through libghostty-vt.
   window or pane on any server by typing a few letters; what needs you and what you used last
   come first. Close something by mistake and **Undo** brings it back as it was, for about a
   minute (Rex with API revision 20 or later). Hold a session's name to drag it up or down the
-  list, and mute a window whose alerts you don't need. Hold a tab to mark it unread.
-  Hold **+** in the tab bar or overview to create a file browser or viewer if the server offers it.
-- **Message a pane.** Tap the speech bubble to write above the pane. A draft stays with its pane
-  while Compy is running, including when you dismiss the editor or lock the app. Turn **Enter**
-  off to paste without submitting.
+  list, and mute a window whose alerts you don't need. Hold a window in the session list to mark it unread.
+  Hold **+** in the overview to create a file browser or viewer if the server offers it.
+- **Terminal controls.** Tap **⌘** at the bottom left of the focused terminal for commands or
+  the keyboard at the bottom right to type. Extra keys appear only with the on-screen keyboard.
 - **App colors.** Pick a theme under **Settings → Appearance → App colors** to keep the same
   interface colors across hosts, or match the terminal.
 - **A keyboard works as it does on a computer.** With one attached, the keys your Rex config
@@ -130,7 +129,7 @@ says what it needs. Never point them at a server you work in.
 |---|---|
 | `app/src/main/java/dev/compy/` | Where the app starts, and the state its screens share |
 | `…/ui/` | The app's frame and its single screens: the session list, the agent board, saved panes, adding a server |
-| `…/ui/workspace/` | The workspace: panes, splits and floating panes, the top bar, tabs, and what a pane's actions do |
+| `…/ui/workspace/` | The workspace: panes, splits and floating panes, the top bar, window overview, and what a pane's actions do |
 | `…/ui/chat/` | Agent chat: the conversation, its pictures and its Markdown |
 | `…/ui/keybar/` | The key bar and its editor |
 | `…/ui/palette/` | The command palette and Go to Anything |

@@ -139,7 +139,6 @@ fun CommandPalette(
     onDetached: () -> Unit,
     onOverview: () -> Unit,
     onArrange: () -> Unit,
-    onCompose: () -> Unit,
     onMessage: (String) -> Unit,
     onGoTo: () -> Unit = {},
     onRename: (RenameWhat) -> Unit = {},
@@ -178,7 +177,6 @@ fun CommandPalette(
             controller.copyShellSetup()
             onMessage("Copied a command. Paste it into a shell on the computer running Rex and press Enter.")
         }
-        add("Compose a message", "composer voice long", onCompose)
         add("Quick look", "links files paths urls open browser screen") { controller.openQuickLook() }
         focused?.let { block ->
             add("Paste", "clipboard picture image screenshot file attach upload") { controller.pasteClipboard(block) }

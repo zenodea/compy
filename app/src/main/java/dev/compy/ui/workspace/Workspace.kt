@@ -1,6 +1,5 @@
 package dev.compy.ui.workspace
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.imeAnimationTarget
@@ -14,20 +13,12 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Mic
-import android.speech.RecognizerIntent
-import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -58,14 +49,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.key
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.ViewSidebar
@@ -106,18 +91,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import dev.compy.ui.common.CompyDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -133,8 +113,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import android.content.res.Configuration
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -153,7 +131,6 @@ import dev.compy.rex.SessionView
 import dev.compy.rex.WindowView
 import dev.compy.rex.asWindow
 import dev.compy.rex.paneUnder
-import dev.compy.rex.tabMoveTarget
 import dev.compy.ui.BoardRules
 import dev.compy.ui.PortsSheet
 import dev.compy.ui.chat.CHAT_AGENTS
@@ -169,12 +146,9 @@ import dev.compy.ui.common.ReadMenuItem
 import dev.compy.ui.files.PaneFilesSheets
 import dev.compy.ui.files.QuickLookSheet
 import dev.compy.ui.files.openQuickLook
-import dev.compy.ui.insert.AttachButton
-import dev.compy.ui.insert.AttachmentRow
 import dev.compy.ui.insert.InsertTarget
 import dev.compy.ui.insert.UploadStrip
 import dev.compy.ui.insert.rememberInserter
-import dev.compy.ui.insert.sendComposedMessage
 import dev.compy.ui.keybar.KeyBar
 import dev.compy.ui.palette.CommandPalette
 import dev.compy.ui.palette.FindBar
@@ -252,12 +226,7 @@ fun Workspace(
     var areaBounds by remember { mutableStateOf<Rect?>(null) }
     var cardBounds by remember { mutableStateOf<Rect?>(null) }
     var arranging by rememberSaveable(sessionId) { mutableStateOf(false) }
-    var composerTarget by controller::composerTarget
-    fun composeMessage() {
-        val block = controller.focusedBlockId
-        if (block == null) onMessage("Select a pane first") else composerTarget = block
-    }
-    var palette by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var palette by controller::paletteOpen
     var finding by rememberSaveable(sessionId) { mutableStateOf(false) }
     var showDetached by rememberSaveable(sessionId) { mutableStateOf(false) }
     var goTo by rememberSaveable(sessionId) { mutableStateOf(false) }
@@ -304,7 +273,7 @@ fun Workspace(
     controller.insert = rememberInserter(controller)
     val rootView = LocalView.current
     val haptics = LocalHaptics.current
-    // Snackbars sit just above the keys and tabs under the panes, never over them.
+    // Lift notices above the keyboard and its extra keys.
     val snackbarLift = LocalSnackbarLift.current
     val areaBottom = areaBounds?.bottom
     LaunchedEffect(areaBottom) { if (areaBottom != null) snackbarLift.px = (rootView.height - areaBottom).toInt().coerceAtLeast(0) }
@@ -346,10 +315,6 @@ fun Workspace(
     val imeVisible = WindowInsets.isImeVisible
     val ime = WindowInsets.ime
     val density = LocalDensity.current
-    fun toggleKeyboard() {
-        val target = controller.focusedView() ?: return
-        if (imeVisible) target.hideKeyboard() else target.showKeyboard()
-    }
     val arrangeInset = animateDpAsState(if (arranging) 28.dp else 0.dp, Motion.spatial(), label = "arrange")
     // A new session opens while its dialog's keyboard is still leaving. Its terminals wait for the
     // keyboard to be gone, so programs are resized once, not twice.
@@ -362,8 +327,6 @@ fun Workspace(
     }
     val sizesHeld = layoutMoving || (arriving && imeSliding)
     LaunchedEffect(sizesHeld) { controller.holdSizes(sizesHeld) }
-    // The sidebar already lists every window, so the tab strip only shows without it.
-    val showTabs = compact || sidebarHidden
 
     // One thing at a time: the keyboard goes and the bars fade, then the window shrinks into its
     // card while the overview's header fades in. Closing runs the other way round.
@@ -651,7 +614,7 @@ fun Workspace(
                                     if (overviewProgress.value > 0f) {
                                         EnterTransition.None togetherWith ExitTransition.None
                                     } else {
-                                        // Tabs slide in the direction they sit in the tab strip.
+                                        // Slide in session order.
                                         Motion.windowSwitch(if (order.indexOf(targetState) >= order.indexOf(initialState)) 1 else -1)
                                     }
                                 },
@@ -694,7 +657,7 @@ fun Workspace(
                         // Over the bottom corner of the panes, so putting a pane away resizes no other.
                         androidx.compose.animation.AnimatedVisibility(
                             tray,
-                            Modifier.align(Alignment.BottomEnd).zIndex(1f),
+                            Modifier.align(Alignment.BottomEnd).padding(end = 50.dp).zIndex(1f),
                             enter = slideInVertically(Motion.enter(Motion.MEDIUM)) { it } + fadeIn(Motion.enter(Motion.BRISK)),
                             exit = slideOutVertically(Motion.exit(Motion.BRISK)) { it } + fadeOut(Motion.exit()),
                         ) {
@@ -737,21 +700,10 @@ fun Workspace(
                             }
                         } else if (view != null) {
                             Column {
-                                AnimatedVisibility(
-                                    showTabs,
-                                    enter = expandVertically(Motion.enter()) + fadeIn(Motion.enter()),
-                                    exit = shrinkVertically(Motion.exit(Motion.MEDIUM)) + fadeOut(Motion.exit()),
-                                ) {
-                                    WindowTabs(controller, view, onMessage, onOpenComposer = ::composeMessage)
-                                }
                                 UploadStrip(controller)
-                                KeyBar(
-                                    controller,
-                                    keyboardVisible = imeVisible,
-                                    onToggleKeyboard = ::toggleKeyboard,
-                                    onOpenComposer = ::composeMessage,
-                                    onOpenPalette = { palette = true },
-                                )
+                                if (imeVisible && !controller.editing && !finding && !palette) {
+                                    KeyBar(controller)
+                                }
                             }
                         }
                     }
@@ -767,7 +719,6 @@ fun Workspace(
                         onOverview = { overview = true },
                         onArrange = { arranging = true },
                         onShowSidebar = onShowSidebar,
-                        onOpenComposer = ::composeMessage,
                         onOpenPalette = { palette = true },
                         onOpenDetached = { showDetached = true },
                         onOpenSaved = onOpenSaved,
@@ -791,25 +742,6 @@ fun Workspace(
                 .clipToBounds(),
         )
         PaneSpawnOverlay(spawn, spawnTarget, localArea, Modifier.zIndex(3f))
-        composerTarget?.let { id ->
-            val pane = window?.shownBlocks?.firstOrNull { it.id == id }
-            if (pane != null) {
-                val label = if (shownBlocks.size == 1) window.displayTitle(titles) else
-                    pane.label.ifBlank { titles[id]?.takeIf { it.isNotBlank() } ?: window.displayTitle(titles) }
-                key(id) {
-                    val keyboardWasOpen = remember { imeVisible }
-                    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-                    PaneComposer(controller, pane, label, settings.composerSendsEnter) {
-                        if (composerTarget == id) {
-                            if (!keyboardWasOpen && !settings.keepKeyboardOpen) keyboard?.hide()
-                            composerTarget = null
-                        }
-                    }
-                }
-            } else if (view != null) {
-                LaunchedEffect(id) { composerTarget = null }
-            }
-        }
     }
 
     }
@@ -877,7 +809,6 @@ fun Workspace(
             onDetached = { showDetached = true },
             onOverview = { overview = true },
             onArrange = { arranging = true },
-            onCompose = ::composeMessage,
             onMessage = onMessage,
             onGoTo = { goTo = true },
             onRename = { paletteRename = it },
@@ -1016,7 +947,6 @@ private fun SideRail(
     onOverview: () -> Unit,
     onArrange: () -> Unit,
     onShowSidebar: () -> Unit,
-    onOpenComposer: () -> Unit,
     onOpenPalette: () -> Unit,
     onOpenDetached: () -> Unit,
     onOpenSaved: () -> Unit,
@@ -1035,10 +965,6 @@ private fun SideRail(
         RoundButton(Icons.Rounded.GridView, "All windows", onClick = onOverview)
         SaveButton(controller, onOpenSaved, filled = true)
         ActionsMenu(controller, view, window, onArrange, onMessage, filled = true, onOpenPalette = onOpenPalette, onOpenDetached = onOpenDetached)
-        // With the tab strip hidden, Compose lives here instead.
-        AnimatedVisibility(!sidebarHidden, enter = scale, exit = shrink) {
-            ComposeButton(controller, onOpenComposer)
-        }
     }
 }
 
@@ -1073,7 +999,7 @@ private fun ActionsMenu(
             Icons.Rounded.MoreHoriz, "More", filled = filled,
             tint = if (filled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
         ) { open = true }
-        DropdownMenu(open, onDismissRequest = { open = false }) {
+        CompyDropdownMenu(open, onDismissRequest = { open = false }) {
             DropdownMenuItem(
                 text = { Text("Commands…") },
                 onClick = {
@@ -1331,7 +1257,7 @@ private fun MinimizedTray(controller: WorkspaceController, layers: List<LayerVie
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                DropdownMenu(menuFor == layer.id, onDismissRequest = { menuFor = null }) {
+                CompyDropdownMenu(menuFor == layer.id, onDismissRequest = { menuFor = null }) {
                     DropdownMenuItem(text = { Text("Restore") }, onClick = {
                         menuFor = null
                         controller.minimizeLayer(layer.id, false)
@@ -1446,161 +1372,6 @@ private fun DetachedSheet(controller: WorkspaceController, window: WindowView?, 
             },
             dismissButton = { TextButton(onClick = { closing = null }) { Text("Cancel") } },
         )
-    }
-}
-
-/** Pin both files and text to the pane that opened the editor, even if remote focus changes. */
-@Composable
-private fun PaneComposer(controller: WorkspaceController, pane: BlockInfo, title: String, sendsEnter: Boolean, onClose: () -> Unit) {
-    val connection = controller.connection
-    val server = connection.config.id
-    val drafts = controller.app.drafts
-    val field = drafts.field(server, pane.id)
-    val text = field.text.toString()
-    val sending = drafts.sending(server, pane.id)
-    val focus = remember { FocusRequester() }
-    val settings by controller.app.settings.collectAsStateWithLifecycle()
-    var recentOpen by remember { mutableStateOf(false) }
-    var savedOpen by remember { mutableStateOf(false) }
-    val scheme = MaterialTheme.colorScheme
-    // Photos and files added here go with the message, to the pane it was opened for.
-    val tray = if (pane.isShell) controller.insert?.tray(pane.id) else null
-    // Speaking a message: Android's own voice typing listens and hands back the words.
-    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!heard.isNullOrBlank()) field.setTextAndPlaceCursorAtEnd(Composer.appended(field.text.toString(), heard))
-    }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    MessageBubble(controller, pane.id, title, sendsEnter, onClose) {
-            tray?.let { AttachmentRow(it, controller.insert) }
-            BasicTextField(
-                state = field,
-                lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 2, maxHeightInLines = 7),
-                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).focusRequester(focus)
-                    .background(scheme.surface, RoundedCornerShape(18.dp)).padding(14.dp),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
-                cursorBrush = SolidColor(scheme.primary),
-                decorator = { inner ->
-                    Box {
-                        if (text.isEmpty()) Text("Message this pane…", color = scheme.onSurfaceVariant)
-                        inner()
-                    }
-                },
-            )
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (tray != null) AttachButton(controller.insert, InsertTarget(pane.id, toMessage = true), enabled = !sending)
-                RoundButton(Icons.Rounded.Mic, "Speak a message", size = 40.dp, filled = false, tint = scheme.onSurfaceVariant) {
-                    val listen = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    runCatching { voice.launch(listen) }.onFailure { controller.showMessage("This phone has no voice typing to use") }
-                }
-                Box {
-                    RoundButton(Icons.Rounded.History, "Messages you sent", size = 40.dp, filled = false, tint = scheme.onSurfaceVariant) {
-                        recentOpen = true
-                    }
-                    DropdownMenu(recentOpen, onDismissRequest = { recentOpen = false }) {
-                        if (settings.composerHistory.isEmpty()) {
-                            DropdownMenuItem(text = { Text("Messages you send show here") }, enabled = false, onClick = {})
-                        }
-                        settings.composerHistory.forEach { message ->
-                            DropdownMenuItem(
-                                text = { Text(Composer.preview(message), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                onClick = {
-                                    recentOpen = false
-                                    field.setTextAndPlaceCursorAtEnd(message)
-                                },
-                            )
-                        }
-                        if (settings.composerHistory.isNotEmpty()) {
-                            DropdownMenuItem(
-                                text = { Text("Forget these", color = scheme.error) },
-                                onClick = {
-                                    recentOpen = false
-                                    controller.app.updateSettings { it.copy(composerHistory = emptyList()) }
-                                },
-                            )
-                        }
-                    }
-                }
-                Box {
-                    RoundButton(Icons.Rounded.BookmarkBorder, "Saved messages", size = 40.dp, filled = false, tint = scheme.onSurfaceVariant) {
-                        savedOpen = true
-                    }
-                    DropdownMenu(savedOpen, onDismissRequest = { savedOpen = false }) {
-                        val saved = text.isNotBlank() && text in settings.snippets
-                        DropdownMenuItem(
-                            text = { Text(if (saved) "Saved" else "Save this message") },
-                            enabled = text.isNotBlank() && !saved,
-                            leadingIcon = { Icon(Icons.Rounded.Add, null) },
-                            onClick = {
-                                val kept = text
-                                savedOpen = false
-                                controller.app.updateSettings { it.copy(snippets = Composer.remembered(it.snippets, kept, Composer.MAX_SAVED)) }
-                            },
-                        )
-                        settings.snippets.forEach { snippet ->
-                            DropdownMenuItem(
-                                text = { Text(Composer.preview(snippet), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                trailingIcon = {
-                                    RoundButton(Icons.Rounded.Close, "Remove", size = 32.dp, filled = false, tint = scheme.onSurfaceVariant) {
-                                        controller.app.updateSettings { it.copy(snippets = it.snippets - snippet) }
-                                    }
-                                },
-                                onClick = {
-                                    savedOpen = false
-                                    field.setTextAndPlaceCursorAtEnd(Composer.appended(text, snippet))
-                                },
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                val attached = tray?.items?.isNotEmpty() == true
-                FilledIconButton(
-                    enabled = (text.isNotEmpty() || attached) && !sending && tray?.delivering != true,
-                    onClick = {
-                        controller.app.scope.launch(Dispatchers.Main.immediate) {
-                            val sent = field.text.toString()
-                            val delivered = drafts.sendDraft(server, pane.id, chat = false, attached = attached) { message ->
-                                sendComposedMessage(controller, pane.id, tray, message, sendsEnter)
-                            }
-                            if (delivered) {
-                                controller.app.updateSettings { it.copy(composerHistory = Composer.remembered(it.composerHistory, sent, Composer.MAX_RECENT)) }
-                                if (field.text.isEmpty()) onClose()
-                            }
-                        }
-                    },
-                ) {
-                    if (sending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.Rounded.ArrowUpward, if (sendsEnter) "Send message" else "Paste into pane")
-                }
-            }
-    }
-}
-
-/** How the composer keeps and shows the messages it remembers. */
-internal object Composer {
-    const val MAX_RECENT = 30
-    const val MAX_SAVED = 50
-
-    /** [list] with [message] first, once, and no more than [limit] long. Blank messages aren't kept. */
-    fun remembered(list: List<String>, message: String, limit: Int): List<String> {
-        if (message.isBlank()) return list
-        return (listOf(message) + list.filter { it != message }).take(limit)
-    }
-
-    /** One line that stands for a message in a menu. */
-    fun preview(message: String): String {
-        val line = message.trim().lineSequence().firstOrNull().orEmpty()
-        val more = message.trim().contains('\n')
-        return if (line.length > 60) line.take(59) + "…" else if (more) "$line …" else line
-    }
-
-    /** [text] with [more] added after it, on the same line and a space apart. */
-    fun appended(text: String, more: String): String = when {
-        text.isEmpty() -> more
-        text.last().isWhitespace() -> text + more
-        else -> "$text $more"
     }
 }
 

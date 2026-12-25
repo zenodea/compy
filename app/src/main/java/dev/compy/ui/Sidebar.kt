@@ -57,7 +57,6 @@ import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.ViewKanban
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -115,6 +114,7 @@ import dev.compy.rex.WindowView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import dev.compy.ui.common.BlockedColor
+import dev.compy.ui.common.CompyDropdownMenu
 import dev.compy.ui.common.EmptyState
 import dev.compy.ui.common.HostDialog
 import dev.compy.ui.common.LocalBlockProgress
@@ -505,7 +505,7 @@ private fun ServerHeader(
             }
             Box {
                 RoundButton(Icons.Rounded.MoreHoriz, "Server options", size = 48.dp, filled = false, tint = scheme.onSurfaceVariant) { menu = true }
-                DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                CompyDropdownMenu(menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("New session") }, onClick = {
                         menu = false
                         creating = true
@@ -925,7 +925,7 @@ private fun SessionWindowRow(
                 },
             )
         }
-        DropdownMenu(menu, onDismissRequest = { menu = false }, offset = DpOffset(56.dp, 0.dp)) {
+        CompyDropdownMenu(menu, onDismissRequest = { menu = false }, offset = DpOffset(56.dp, 0.dp)) {
             WindowPanes(title, window, statuses, attention, titles, programs, folders) { block ->
                 menu = false
                 app.select(Selection(connection.config.id, session.id), blockId = block)

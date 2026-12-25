@@ -16,6 +16,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +33,7 @@ import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,9 +55,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import dev.compy.UnreadWindows
 import dev.compy.WindowKey
@@ -270,6 +277,33 @@ fun WindowTile(
             )
         }
     }
+}
+
+/** Keep Material's built-in scrolling and leave some of the workspace visible above the IME. */
+@Composable
+internal fun CompyDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    offset: DpOffset = DpOffset.Zero,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val window = LocalWindowInfo.current
+    val insets = WindowInsets.safeDrawing
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        offset = offset,
+        // Read the host window only when the popup is measured, not in every closed menu.
+        modifier = modifier.layout { measurable, constraints ->
+            val available = window.containerSize.height - insets.getTop(this) - insets.getBottom(this)
+            val cap = minOf(320.dp.roundToPx(), (available * 0.6f).toInt())
+            val heightLimit = cap.coerceIn(constraints.minHeight, constraints.maxHeight)
+            val menu = measurable.measure(constraints.copy(maxHeight = heightLimit))
+            layout(menu.width, menu.height) { menu.place(0, 0) }
+        },
+        content = content,
+    )
 }
 
 @Composable

@@ -73,9 +73,9 @@ class WorkspaceController(
 
     internal val selection = Selection(connection.config.id, sessionId)
     var finding by mutableStateOf(false)
-    var composerTarget by mutableStateOf<String?>(null)
+    var paletteOpen by mutableStateOf(false)
     var chatInput by mutableStateOf<String?>(null)
-    val editing get() = finding || composerTarget != null || chatInput != null
+    val editing get() = finding || chatInput != null
     private var focusedBlock by mutableStateOf<String?>(null)
     var focusedBlockId: String?
         get() = focusedBlock

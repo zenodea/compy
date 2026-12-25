@@ -6,6 +6,13 @@ import org.junit.Test
 
 class SettingsBoundsTest {
     @Test
+    fun retiredComposerIsRemovedWithoutResettingCustomKeys() {
+        val custom = KeyDef("text", "Compose", text = "hello")
+        val old = Settings(keyBarPages = listOf(listOf(custom, KeyDef("composer", "Compose"))))
+        assertEquals(listOf(listOf(custom)), old.bounded().keyBarPages)
+    }
+
+    @Test
     fun settingsWithinTheirLimitsAreLeftAsTheyAre() {
         val settings = Settings(chatPanes = setOf("a", "b"), composerHistory = listOf("one"))
         assertSame(settings, settings.bounded())

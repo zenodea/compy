@@ -13,7 +13,6 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -41,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import dev.compy.ui.common.CompyDropdownMenu
 import dev.compy.ui.common.RoundButton
 import dev.compy.ui.workspace.WorkspaceController
 
@@ -64,7 +64,7 @@ data class InsertTarget(val blockId: String, val toMessage: Boolean = false) {
 
 /**
  * Gets photos and files from the phone into a session's panes, the same way from every place that
- * offers it: the menu, the command palette, the key bar, the composer, the agent chat, pasting
+ * offers it: the menu, the command palette, the key bar, the agent chat, pasting
  * and the keyboard. The pickers themselves belong to the activity, see [InsertPickers].
  */
 class Inserter internal constructor(private val controller: WorkspaceController, private val context: Context) {
@@ -220,7 +220,7 @@ internal fun rememberRecentScreenshot(inserter: Inserter): RecentScreenshots.Sho
  */
 @Composable
 fun AttachMenu(expanded: Boolean, onDismiss: () -> Unit, inserter: Inserter?, target: InsertTarget?) {
-    DropdownMenu(expanded, onDismissRequest = onDismiss) {
+    CompyDropdownMenu(expanded, onDismissRequest = onDismiss) {
         val shot = if (expanded && inserter != null) rememberRecentScreenshot(inserter) else null
         if (shot != null && inserter != null && target != null) {
             val context = LocalContext.current
@@ -269,7 +269,7 @@ fun AttachMenu(expanded: Boolean, onDismiss: () -> Unit, inserter: Inserter?, ta
     }
 }
 
-/** A paperclip that opens [AttachMenu], for the composer and the agent chat. */
+/** A paperclip that opens [AttachMenu], for the agent chat. */
 @Composable
 fun AttachButton(inserter: Inserter?, target: InsertTarget?, modifier: Modifier = Modifier, enabled: Boolean = true) {
     var open by remember { mutableStateOf(false) }

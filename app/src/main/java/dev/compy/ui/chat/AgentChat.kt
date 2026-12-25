@@ -100,7 +100,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import dev.compy.PaneDrafts
 import dev.compy.rex.agent.ChatEntry
 import dev.compy.rex.agent.ChatImage
 import dev.compy.rex.HostInstall
@@ -619,16 +618,6 @@ private fun Expandable(
     }
 }
 
-/** Run on main. Only the acknowledged draft can be cleared, not edits made during the send. */
-internal suspend fun PaneDrafts.sendChat(
-    serverId: String,
-    blockId: String,
-    attached: Boolean,
-    send: suspend (String) -> Boolean,
-): Boolean {
-    return sendDraft(serverId, blockId, chat = true, attached = attached, send = send)
-}
-
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun Composer(controller: WorkspaceController, blockId: String, feed: TranscriptFeed) {
@@ -637,7 +626,7 @@ private fun Composer(controller: WorkspaceController, blockId: String, feed: Tra
         onDispose { if (controller.chatInput == blockId) controller.chatInput = null }
     }
     val serverId = controller.connection.config.id
-    val text = drafts.field(serverId, blockId, chat = true)
+    val text = drafts.field(serverId, blockId)
     val sending = drafts.sending(serverId, blockId)
     val scheme = MaterialTheme.colorScheme
     val inserter = controller.insert

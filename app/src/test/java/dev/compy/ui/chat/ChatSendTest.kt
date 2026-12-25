@@ -13,13 +13,13 @@ import org.junit.Test
 
 class ChatSendTest {
     private val drafts = PaneDrafts()
-    private val field = drafts.field("host", "pane", chat = true)
+    private val field = drafts.field("host", "pane")
 
     @Test
     fun unconfirmedSendLeavesTheOriginalTextForRetry() = runBlocking {
         field.setTextAndPlaceCursorAtEnd("  retry me  ")
         assertFalse(drafts.sendChat("host", "pane", attached = false) { false })
-        assertEquals("  retry me  ", drafts.get("host", "pane", chat = true))
+        assertEquals("  retry me  ", field.text.toString())
         assertTrue(drafts.sendChat("host", "pane", attached = false) { it == "retry me" })
         assertEquals("", field.text.toString())
     }
@@ -32,7 +32,7 @@ class ChatSendTest {
             drafts.sendChat("host", "pane", attached = false) { ack.await() }
         }
         assertFalse(drafts.sendChat("host", "pane", attached = false) { error("sent twice") })
-        drafts.field("host", "pane", chat = true).setTextAndPlaceCursorAtEnd("first ")
+        drafts.field("host", "pane").setTextAndPlaceCursorAtEnd("first ")
         ack.complete(true)
         assertTrue(pending.await())
         assertFalse(drafts.sending("host", "pane"))

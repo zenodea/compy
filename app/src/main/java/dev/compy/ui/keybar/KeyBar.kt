@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardCommandKey
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
@@ -73,7 +72,6 @@ import dev.compy.ui.common.RoundButton
 import dev.compy.ui.insert.AttachMenu
 import dev.compy.ui.insert.InsertTarget
 import dev.compy.ui.workspace.WorkspaceController
-import dev.compy.ui.workspace.rememberUpdated
 
 private fun iconFor(name: String?): ImageVector? = when (name) {
     "command" -> Icons.Rounded.KeyboardCommandKey
@@ -84,7 +82,6 @@ private fun iconFor(name: String?): ImageVector? = when (name) {
     "backspace" -> Icons.AutoMirrored.Rounded.KeyboardBackspace
     "enter" -> Icons.AutoMirrored.Rounded.KeyboardReturn
     "paste" -> Icons.Rounded.ContentPaste
-    "composer" -> Icons.Rounded.EditNote
     "prompt-up" -> Icons.Rounded.KeyboardDoubleArrowUp
     "prompt-down" -> Icons.Rounded.KeyboardDoubleArrowDown
     "attach" -> Icons.Rounded.AttachFile
@@ -110,7 +107,6 @@ private fun stickyBit(def: KeyDef) = when (def.key) {
     else -> 0
 }
 
-private val CommandKey = KeyDef("sticky", "⌘", icon = "command", key = "super")
 
 /** The room under the keys where the page marker sits. */
 private val PageMarkerRoom = 6.dp
@@ -118,23 +114,17 @@ private val PageDot = 4.dp
 private val PageDotLong = 12.dp
 
 /**
- * The extra keys: a command key, swipeable pages of keys and a keyboard toggle. Modifiers latch for
+ * Swipeable pages of extra keys above the keyboard. Modifiers latch for
  * the next key, and a second tap holds them on.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun KeyBar(
     controller: WorkspaceController,
-    keyboardVisible: Boolean,
-    onToggleKeyboard: () -> Unit,
-    onOpenComposer: () -> Unit,
-    onOpenPalette: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val settings by controller.app.settings.collectAsStateWithLifecycle()
     val pages = settings.keyBarPages.filter { it.isNotEmpty() }
-    // The round buttons at the ends keep a margin of their own around what they draw, so the row
-    // needs less padding to leave them where they were.
     Row(
         modifier
             .fillMaxWidth()
@@ -142,7 +132,6 @@ fun KeyBar(
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RoundKey(controller, CommandKey, onOpenPalette)
         val pager = rememberPagerState { pages.size.coerceAtLeast(1) }
         Box(Modifier.weight(1f).fillMaxHeight()) {
             HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
@@ -151,16 +140,11 @@ fun KeyBar(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.Bottom,
                 ) {
-                    pages.getOrNull(page).orEmpty().forEach { def -> KeyButton(controller, def, onOpenComposer) }
+                    pages.getOrNull(page).orEmpty().forEach { def -> KeyButton(controller, def) }
                 }
             }
             if (pages.size > 1) PageMarker(pager, Modifier.align(Alignment.BottomCenter))
         }
-        RoundButton(
-            if (keyboardVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
-            if (keyboardVisible) "Hide keyboard" else "Show keyboard",
-            onClick = onToggleKeyboard,
-        )
     }
 }
 
@@ -197,36 +181,44 @@ private fun PageMarker(pager: PagerState, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun RoundKey(controller: WorkspaceController, def: KeyDef, onOpenPalette: () -> Unit) {
-    val bit = stickyBit(def)
+internal fun PaneButtons(controller: WorkspaceController, blockId: String, keyboardVisible: Boolean, modifier: Modifier) {
+    val bit = RexKey.SUPER
     val active = controller.stickyMods and bit != 0
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHaptics.current
     val background by animateColorAsState(
-        if (active) scheme.primary else scheme.surfaceContainerHigh,
+        if (active) scheme.primary else scheme.secondaryContainer.copy(alpha = 0.92f),
         Motion.effects(),
         label = "command",
     )
-    RoundButton(
-        iconFor(def.icon)!!, "Commands",
-        tint = if (active) scheme.onPrimary else scheme.onSurface,
-        containerColor = background,
-        // A tap opens the commands, which is what you usually want on a phone. Holding latches ⌘;
-        // the hold is already felt, so latching adds no second buzz.
-        onLongClick = { controller.toggleSticky(bit) },
-        onClick = {
+    Row(modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        RoundButton(
+            Icons.Rounded.KeyboardCommandKey, "Commands", size = 36.dp,
+            tint = if (active) scheme.onPrimary else scheme.onSecondaryContainer,
+            containerColor = background,
+            // Hold to latch ⌘; tap again to release it.
+            onLongClick = { controller.toggleSticky(bit) },
+        ) {
             if (active) {
                 controller.toggleSticky(bit)
                 haptics.toggle(false)
             } else {
-                onOpenPalette()
+                controller.paletteOpen = true
             }
-        },
-    )
+        }
+        RoundButton(
+            if (keyboardVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
+            if (keyboardVisible) "Hide keyboard" else "Show keyboard",
+            size = 36.dp, tint = scheme.onSecondaryContainer,
+            containerColor = scheme.secondaryContainer.copy(alpha = 0.92f),
+        ) {
+            controller.view(blockId)?.let { if (keyboardVisible) it.hideKeyboard() else it.showKeyboard() }
+        }
+    }
 }
 
 @Composable
-private fun RowScope.KeyButton(controller: WorkspaceController, def: KeyDef, onOpenComposer: () -> Unit) {
+private fun RowScope.KeyButton(controller: WorkspaceController, def: KeyDef) {
     val haptics = LocalHaptics.current
     val scope = rememberCoroutineScope()
     val bit = stickyBit(def)
@@ -237,7 +229,6 @@ private fun RowScope.KeyButton(controller: WorkspaceController, def: KeyDef, onO
     val repeats = def.kind == "key" && def.mods.isEmpty() && def.icon != null && def.key != "enter"
     var pressed by remember { mutableStateOf(false) }
     var attaching by remember { mutableStateOf(false) }
-    val latestComposer = rememberUpdated(onOpenComposer)
     val background by animateColorAsState(
         when {
             locked -> scheme.primary
@@ -270,7 +261,6 @@ private fun RowScope.KeyButton(controller: WorkspaceController, def: KeyDef, onO
     fun click(first: Boolean) {
         when (def.kind) {
             "sticky" -> return toggleModifier()
-            "composer" -> latestComposer.value()
             "insert" -> attaching = true
             else -> controller.press(def)
         }
