@@ -17,7 +17,13 @@ or a tablet, with live terminals drawn through libghostty-vt.
   window or pane on any server by typing a few letters; what needs you and what you used last
   come first. Close something by mistake and **Undo** brings it back as it was, for about a
   minute (Rex with API revision 20 or later). Hold a session's name to drag it up or down the
-  list, and mute a window whose alerts you don't need.
+  list, and mute a window whose alerts you don't need. Hold a tab to mark it unread.
+  Hold **+** in the tab bar or overview to create a file browser or viewer if the server offers it.
+- **Message a pane.** Tap the speech bubble to write above the pane. A draft stays with its pane
+  while Compy is running, including when you dismiss the editor or lock the app. Turn **Enter**
+  off to paste without submitting.
+- **App colors.** Pick a theme under **Settings → Appearance → App colors** to keep the same
+  interface colors across hosts, or match the terminal.
 - **A keyboard works as it does on a computer.** With one attached, the keys your Rex config
   binds do the same here: single keys, sequences such as `ctrl+a` then `c`, and modes. Copy mode
   selects with Vim's keys, or by touch from a bar at the foot of the pane.
@@ -34,7 +40,7 @@ or a tablet, with live terminals drawn through libghostty-vt.
 - **An eye on your agents.** The Activity view sorts every pane into Needs you, Errors, Working,
   Finished and Quiet. Compy tells you when an agent needs you, finishes or fails, and you can
   reply from the notification. A widget and a Quick Settings tile show the same.
-- **Agents as a chat.** Read a Claude Code pane as a conversation instead of a terminal, and type
+- **Agents as a chat.** Read a Claude Code, Codex, Pi or Rip pane as a conversation and type
   back. It needs a one-time [setup on the host](#agent-chat), which takes one tap.
 - **Photos and files from the phone.** Insert a photo, a picture from the camera or a file into
   a pane or a chat message: it is sent to the pane's computer and its path is typed for you.
@@ -75,6 +81,9 @@ Sending files to a pane needs Rex with API revision 11 or later on the host. Que
 action asks with `rex.ui.pick` or `rex.ui.input` show in Compy from revision 17.
 
 ### Agent chat
+
+For Rip, update the host action to version 4. It matches the running process to the `.pid` file
+beside its transcript in `~/.rip/sessions`, not the newest conversation in the project.
 
 Rex doesn't share agents' conversations with clients, so Compy reads them through a small action
 on the host. Open an agent's chat in Compy and tap **Set up**. Compy runs the setup on the host
