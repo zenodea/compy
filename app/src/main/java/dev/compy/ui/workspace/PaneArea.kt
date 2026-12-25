@@ -1322,7 +1322,7 @@ fun TerminalPane(
                 view.sizing = interactive
                 view.topSpace = if (handleSpace) with(density) { look.handleSpace.toPx() } else 0f
                 view.keepSize = settings.sizeModes[controller.sessionId] == SizeMode.Keep
-                view.paneFocused = focused && interactive && !chat && !controller.finding
+                view.paneFocused = focused && interactive && !chat && !controller.editing
                 view.fontSizeSp = fontSize
                 view.emptyColor = emptyColor
                 view.look = terminalLook

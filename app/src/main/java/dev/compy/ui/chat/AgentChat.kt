@@ -9,6 +9,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material.icons.rounded.Stop
@@ -632,9 +633,12 @@ internal suspend fun PaneDrafts.sendChat(
 @Composable
 private fun Composer(controller: WorkspaceController, blockId: String, feed: TranscriptFeed) {
     val drafts = controller.app.drafts
+    androidx.compose.runtime.DisposableEffect(controller, blockId) {
+        onDispose { if (controller.chatInput == blockId) controller.chatInput = null }
+    }
     val serverId = controller.connection.config.id
     val text = drafts.field(serverId, blockId, chat = true)
-    val sending = drafts.sending(serverId, blockId, chat = true)
+    val sending = drafts.sending(serverId, blockId)
     val scheme = MaterialTheme.colorScheme
     val inserter = controller.insert
     // Photos and files wait here, already on their way, until the message goes. They stay when
@@ -653,6 +657,10 @@ private fun Composer(controller: WorkspaceController, blockId: String, feed: Tra
             TextField(
                 state = text,
                 modifier = Modifier
+                    .onFocusChanged {
+                        if (it.isFocused) controller.chatInput = blockId
+                        else if (controller.chatInput == blockId) controller.chatInput = null
+                    }
                     .weight(1f)
                     // A picture pasted, or sent by the keyboard, is added like a picked photo.
                     .contentReceiver { content ->

@@ -174,6 +174,7 @@ class HostInstallTest {
         /** The hash of compy.lua at each version. */
         val COMPY_LUA_HASHES = mapOf(
             3 to "5ac03a404bb91030a1299cae4c8f9f459a62a4ae271e1dbf911a51fd909670f8",
+            4 to "00738ef5363ae95504769070ccf15c74bbee3eea0f5d842fd0d88214a38206bf",
         )
     }
 }

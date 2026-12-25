@@ -25,10 +25,11 @@ class MessageBubbleTest {
         drafts.field("a", "p").setTextAndPlaceCursorAtEnd("unfinished")
         assertFalse(drafts.sendDraft("a", "p", chat = false, attached = false) {
             assertTrue(drafts.sending("a", "p"))
+            assertFalse(drafts.sendDraft("a", "p", chat = true, attached = true) { error("Overlapping send") })
             false
         })
         assertEquals("unfinished", drafts.field("a", "p").text.toString())
-        assertFalse(drafts.sending("a", "p", chat = true))
+        assertFalse(drafts.sending("a", "p"))
         assertEquals("", drafts.get("a", "q"))
         assertEquals("", drafts.get("a", "p", chat = true))
         assertEquals("", drafts.get("b", "p"))

@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -103,7 +104,9 @@ internal fun MessageBubble(
                     scaleX = 0.95f + progress.value * 0.05f
                     scaleY = scaleX
                 },
-                shape = RoundedCornerShape(26.dp), color = scheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(26.dp),
+                color = scheme.onSurface.copy(alpha = 0.06f).compositeOver(scheme.surfaceContainerHigh),
+                contentColor = scheme.onSurface,
                 border = BorderStroke(1.dp, scheme.outlineVariant), shadowElevation = 12.dp,
             ) {
                 Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {

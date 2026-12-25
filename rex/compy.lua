@@ -213,7 +213,7 @@ locators.rip = function(fg, home)
   local folder = session_folder(home .. "/.rip/sessions", fg.cwd)
   local path = remembered("rip:" .. tostring(fg.pid) .. ":" .. folder, function()
     for _, name in ipairs(run{ "ls", "-1", folder }) do
-      local stem = name:match("^([%w_%-]+)%.pid$")
+      local stem = name:match("^([%w_%.%-]+)%.pid$")
       if stem and tonumber(read_file(folder .. "/" .. name)) == tonumber(fg.pid) then
         return folder .. "/" .. stem .. ".jsonl"
       end

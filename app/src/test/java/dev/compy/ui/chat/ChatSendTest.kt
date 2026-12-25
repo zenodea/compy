@@ -35,7 +35,7 @@ class ChatSendTest {
         drafts.field("host", "pane", chat = true).setTextAndPlaceCursorAtEnd("first ")
         ack.complete(true)
         assertTrue(pending.await())
-        assertFalse(drafts.sending("host", "pane", chat = true))
+        assertFalse(drafts.sending("host", "pane"))
         assertEquals("first ", field.text.toString())
     }
 

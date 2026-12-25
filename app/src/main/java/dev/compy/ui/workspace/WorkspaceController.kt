@@ -73,6 +73,9 @@ class WorkspaceController(
 
     internal val selection = Selection(connection.config.id, sessionId)
     var finding by mutableStateOf(false)
+    var composerTarget by mutableStateOf<String?>(null)
+    var chatInput by mutableStateOf<String?>(null)
+    val editing get() = finding || composerTarget != null || chatInput != null
     private var focusedBlock by mutableStateOf<String?>(null)
     var focusedBlockId: String?
         get() = focusedBlock
@@ -82,7 +85,7 @@ class WorkspaceController(
             focusedBlock = value
             // Move typing with the focus ring, without waiting a frame for Compose. PaneArea
             // also applies focus to a view that arrives later or returns from chat or overview.
-            if (!finding) focusedView()?.takeIf { it.interactive }?.paneFocused = true
+            if (!editing) focusedView()?.takeIf { it.interactive }?.paneFocused = true
             previous?.paneFocused = false
         }
 

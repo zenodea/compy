@@ -50,7 +50,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.compy.rex.files.HeldUpload
 import dev.compy.rex.RexError
-import dev.compy.rex.ConnectionState
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.SideControl
 import dev.compy.system.RecentScreenshots
@@ -269,17 +268,14 @@ internal suspend fun sendComposedMessage(
 ): Boolean {
     val connection = controller.connection
     try {
-        if (tray != null && tray.items.isNotEmpty()) {
-            if (tray.delivering) return false
-            // A held upload can finish on a side connection even when the message can't go.
-            if (connection.state.value != ConnectionState.Connected) {
-                controller.showMessage("Not connected to ${connection.label.value}")
-                return false
+        if (tray?.delivering == true) return false
+        // Keep the same connection and pane reservation from the first file through Enter.
+        connection.sendMessage(controller.sessionId, blockId, text, enter) {
+            if (tray != null && tray.items.isNotEmpty()) {
+                tray.deliver()
+                delay(PATHS_SETTLE_MS)
             }
-            tray.deliver()
-            delay(PATHS_SETTLE_MS)
         }
-        connection.sendMessage(controller.sessionId, blockId, text, enter)
     } catch (e: TimeoutCancellationException) {
         controller.showMessage("The server took too long to answer. Check the pane before trying again.")
         return false

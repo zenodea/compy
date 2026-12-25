@@ -252,7 +252,7 @@ fun Workspace(
     var areaBounds by remember { mutableStateOf<Rect?>(null) }
     var cardBounds by remember { mutableStateOf<Rect?>(null) }
     var arranging by rememberSaveable(sessionId) { mutableStateOf(false) }
-    var composerTarget by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
+    var composerTarget by controller::composerTarget
     fun composeMessage() {
         val block = controller.focusedBlockId
         if (block == null) onMessage("Select a pane first") else composerTarget = block
@@ -388,7 +388,7 @@ fun Workspace(
     // Back at a terminal, from another pane, the overview, a sheet or another app, the keyboard
     // comes back for whoever asked to keep it open. It waits for the screen to settle first.
     val keyboardBack = settings.keepKeyboardOpen && foreground && state == ConnectionState.Connected && overviewClosed &&
-        !palette && composerTarget == null && !finding && !showDetached && controller.quickLook == null
+        !palette && !controller.editing && !finding && !showDetached && controller.quickLook == null
     LaunchedEffect(keyboardBack, controller.focusedBlockId) {
         if (!keyboardBack) return@LaunchedEffect
         delay(250)
@@ -661,10 +661,13 @@ fun Workspace(
                                 PaneArea(
                                     controller, shownWindow, Modifier.fillMaxSize(),
                                     onPaneTapped = { block ->
+                                        // Only an explicit terminal tap can take input away from a chat editor.
+                                        if (controller.view(block)?.interactive == true) controller.chatInput = null
                                         if (block != controller.focusedBlockId) {
                                             controller.focusPane(block)
-                                        } else if (!finding) {
-                                            controller.focusedView()?.let { view ->
+                                        } else if (!controller.editing) {
+                                            controller.view(block)?.takeIf { it.interactive }?.let { view ->
+                                                view.paneFocused = true
                                                 if (settings.openKeyboardManually) view.requestFocus() else view.showKeyboard()
                                             }
                                         }
@@ -791,10 +794,16 @@ fun Workspace(
         composerTarget?.let { id ->
             val pane = window?.shownBlocks?.firstOrNull { it.id == id }
             if (pane != null) {
-                val label = pane.label.ifBlank { titles[id]?.takeIf { it.isNotBlank() } ?: window.displayTitle(titles) }
+                val label = if (shownBlocks.size == 1) window.displayTitle(titles) else
+                    pane.label.ifBlank { titles[id]?.takeIf { it.isNotBlank() } ?: window.displayTitle(titles) }
                 key(id) {
+                    val keyboardWasOpen = remember { imeVisible }
+                    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
                     PaneComposer(controller, pane, label, settings.composerSendsEnter) {
-                        if (composerTarget == id) composerTarget = null
+                        if (composerTarget == id) {
+                            if (!keyboardWasOpen && !settings.keepKeyboardOpen) keyboard?.hide()
+                            composerTarget = null
+                        }
                     }
                 }
             } else if (view != null) {
