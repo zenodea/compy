@@ -15,6 +15,7 @@ typedef struct {
   GhosttyRenderStateRowCells cells;
   GhosttySearch search;
   GhosttyRenderStateImageIterator images;
+  uint64_t image_placements_generation;
   /* Rows asked for above the screen. */
   int above;
   /* What the last frame said about the cursor, scrolling and modes, to tell when only they changed. */
@@ -317,13 +318,17 @@ JNIEXPORT jboolean JNICALL Java_dev_compy_term_GhosttyTerminal_nativeRender(
   ghostty_terminal_get(h->term, GHOSTTY_TERMINAL_DATA_MODE, &bracket);
   meta[META_BRACKETED] = bracket.value;
 
-  /* "Not dirty" is about the text only. The cursor can move with no cell changing, as it does
-   * for an arrow key, or for a space typed over a blank a program had already drawn, and so can
-   * the scroll position and the modes. Those frames carry the same cells, so only this is sent. */
+  /* Kitty placement, replacement, animation and deletion need not touch a cell or the cursor. */
+  uint64_t generation = 0;
+  ghostty_render_state_get(h->rs, GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION, &generation);
+  bool images_changed = generation != h->image_placements_generation;
+  h->image_placements_generation = generation;
+
+  /* "Not dirty" is about text only. Reuse the cells when only metadata or images changed. */
   if (!force && dirty == GHOSTTY_RENDER_STATE_DIRTY_FALSE) {
     meta[META_EXTRAS_LEN] = h->last[META_EXTRAS_LEN];
     meta[META_ABOVE] = h->last[META_ABOVE];
-    if (memcmp(meta, h->last, sizeof(meta)) == 0) return JNI_FALSE;
+    if (memcmp(meta, h->last, sizeof(meta)) == 0) return images_changed;
     memcpy(h->last, meta, sizeof(meta));
     (*env)->SetIntArrayRegion(env, metaArr, 0, META_COUNT, meta);
     return JNI_TRUE;
@@ -489,9 +494,23 @@ typedef struct {
   size_t per;
 } Pixels;
 
-static bool image_pixels(Term* h, jint id, Pixels* out) {
+static GhosttyKittyGraphics kitty_graphics(Term* h) {
   GhosttyKittyGraphics graphics = NULL;
-  if (ghostty_terminal_get(h->term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) != GHOSTTY_SUCCESS || !graphics) return false;
+  if (ghostty_terminal_get(h->term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) != GHOSTTY_SUCCESS) return NULL;
+  return graphics;
+}
+
+JNIEXPORT jlong JNICALL Java_dev_compy_term_GhosttyTerminal_nativeTickImages(
+    JNIEnv* env, jclass cls, jlong handle, jlong now) {
+  GhosttyKittyGraphics graphics = kitty_graphics((Term*)(intptr_t)handle);
+  uint64_t next = 0;
+  if (!graphics || ghostty_kitty_graphics_animation_tick(graphics, (uint64_t)now, &next) != GHOSTTY_SUCCESS) return 0;
+  return (jlong)next;
+}
+
+static bool image_pixels(Term* h, jint id, Pixels* out) {
+  GhosttyKittyGraphics graphics = kitty_graphics(h);
+  if (!graphics) return false;
   GhosttyKittyGraphicsImage image = ghostty_kitty_graphics_image(graphics, (uint32_t)id);
   if (!image) return false;
   uint32_t w = 0, hgt = 0;

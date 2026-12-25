@@ -96,7 +96,10 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             field = value
             if (!value) paneFocused = false
             // Sizes aren't reported while this is off, so one that changed meanwhile was missed.
-            if (value && !was) reportGrid()
+            if (value && !was) {
+                reportGrid()
+                invalidate()
+            } else if (!value && was) removeCallbacks(imageFrame)
         }
     /**
      * The height this view has with the keyboard away, or 0 to go by its own. The keyboard makes
@@ -227,6 +230,8 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     private var imagesUnderText = false
     private val pictures = HashMap<Long, GhosttyTerminal.Picture>()
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var drewImage = false
+    private val imageFrame = Runnable { invalidate() }
 
     /** Keeps text clear of the pane's rounded corners. */
     private val padding = Math.round(8 * density).toFloat()
@@ -353,6 +358,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
 
     /** Draws from [newSession] from now on. */
     private fun show(newSession: TerminalSource?) {
+        removeCallbacks(imageFrame)
         session?.removeListener(this)
         session = newSession
         boundTerminal = null
@@ -502,7 +508,13 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         panY = panY.coerceIn(0f, max(0f, h - height))
     }
 
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (isVisible) invalidate() else removeCallbacks(imageFrame)
+    }
+
     override fun onDraw(canvas: Canvas) {
+        removeCallbacks(imageFrame)
         val terminal = session?.terminal
         if (terminal == null) {
             canvas.drawColor(if (haveFrame) meta[GhosttyTerminal.META_BG] else emptyColor)
@@ -516,7 +528,11 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             cursorDefaultsStale = false
             terminal.setCursorDefaults(look.defaultCursorShape, look.cursorBlink)
         }
+        // A live preview has no sizing override. A terminal hidden under chat does, and copy mode is frozen.
+        val animateImages = (interactive || sizing == null) && copy == null && isShown && windowVisibility == VISIBLE
+        val nextImageAt: Long
         val changed = synchronized(terminal.lock) {
+            nextImageAt = if (animateImages) terminal.tickImages(SystemClock.uptimeMillis()) else 0L
             terminal.render(isNew || !haveFrame || wantAbove != gotAbove, wantAbove)
             // Another view of this terminal may have taken the change, so go by the frame's number.
             val updated = terminal.frame != seenFrame || isNew || !haveFrame
@@ -630,6 +646,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         // A picture under the text goes over the cells' own backgrounds, so those are drawn for
         // every row first. With no such picture each row keeps its background in its recording.
         imageArea.rewind()
+        drewImage = false
         drawImages(canvas, IMAGE_UNDER_ALL)
         // The selection as one rounded shape, under every row; the rows leave its cells unpainted.
         drawSelection(canvas, cols, rows, defaultFg)
@@ -641,6 +658,9 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             drawRows(canvas, cols, rows, defaultFg, defaultBg, ROW_BACKGROUNDS or ROW_TEXT)
         }
         drawImages(canvas, IMAGE_OVER_TEXT)
+        if (drewImage && nextImageAt > 0L) {
+            postOnAnimationDelayed(imageFrame, max(0L, nextImageAt - SystemClock.uptimeMillis()))
+        }
         drawSelectionOverPictures(canvas)
         canvas.translate(0f, scrollFrac)
         drawLinks(canvas, defaultFg)
@@ -837,8 +857,10 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
                 originLeft + bitmap.width * picture.shrink * scaleX, originTop + bitmap.height * picture.shrink * scaleY,
             )
             canvas.save()
-            canvas.clipRect(left, top, right, bottom)
-            canvas.drawBitmap(bitmap, null, rect, bitmapPaint)
+            if (canvas.clipRect(left, top, right, bottom)) {
+                canvas.drawBitmap(bitmap, null, rect, bitmapPaint)
+                drewImage = true
+            }
             canvas.restore()
         }
     }
@@ -2734,6 +2756,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         copy = null
         copyLive = null
         actionMode?.finish()
+        removeCallbacks(imageFrame)
         removeCallbacks(blinkRunnable)
         removeCallbacks(flingRunnable)
         removeCallbacks(fitWaitOver)

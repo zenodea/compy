@@ -20,6 +20,7 @@ android {
         applicationId = "dev.compy"
         minSdk = 34
         targetSdk = 36
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = 29
         versionName = "0.2.24"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
@@ -131,4 +132,5 @@ dependencies {
     implementation(libs.bouncycastle)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }

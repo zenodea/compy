@@ -71,6 +71,11 @@ class GhosttyTerminal private constructor(private var handle: Long) {
         updated
     }
 
+    /** Advance playing Kitty images before [render]. Returns the next frame's uptime in ms, or 0 when idle. */
+    fun tickImages(now: Long): Long = synchronized(lock) {
+        if (handle != 0L) nativeTickImages(handle, now) else 0L
+    }
+
     /** The pictures on screen as of the last frame, [IMAGE_INTS] for each of [imageCount]. */
     var images = IntArray(IMAGE_INTS * 64)
         private set
@@ -253,6 +258,7 @@ class GhosttyTerminal private constructor(private var handle: Long) {
         @JvmStatic private external fun nativeSetColors(h: Long, fg: Int, bg: Int, cursor: Int, palette: IntArray?)
         @JvmStatic private external fun nativeSetCursorDefaults(h: Long, style: Int, blink: Boolean)
         @JvmStatic private external fun nativeRender(h: Long, meta: IntArray, cells: IntArray, extras: IntArray, force: Boolean, above: Int): Boolean
+        @JvmStatic private external fun nativeTickImages(h: Long, now: Long): Long
         @JvmStatic private external fun nativeImages(h: Long, out: IntArray): Int
         @JvmStatic private external fun nativeImageSize(h: Long, id: Int, size: IntArray): Boolean
         @JvmStatic private external fun nativeImageInto(h: Long, id: Int, bitmap: android.graphics.Bitmap, shrink: Int): Boolean
