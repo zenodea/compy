@@ -61,9 +61,11 @@ internal data class PendingLayout(val changes: List<Change> = emptyList()) {
     }
 
     /** [view] as it will look once the server has done what was asked. */
-    fun applyTo(view: SessionView?): SessionView? {
-        if (view == null || changes.isEmpty()) return view
-        return changes.fold(view) { shown, change -> apply(shown, change.kind) }
+    fun applyTo(view: SessionView?, requestedWindow: String? = null): SessionView? {
+        if (view == null) return null
+        val shown = changes.fold(view) { shown, change -> apply(shown, change.kind) }
+        // A tap waiting for a connection is newer than any layout sent to Rex.
+        return if (requestedWindow == null) shown else apply(shown, Kind.Window(requestedWindow))
     }
 
     private companion object {

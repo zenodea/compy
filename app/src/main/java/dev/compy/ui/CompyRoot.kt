@@ -49,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -80,7 +81,6 @@ import dev.compy.ui.settings.SettingsScreen
 import dev.compy.ui.settings.ThemePickerHost
 import dev.compy.ui.workspace.PromptSheet
 import dev.compy.ui.workspace.Workspace
-import dev.compy.ui.workspace.rememberUpdated
 
 private enum class Screen { Main, Board, Saved, Settings, AddServer }
 
@@ -129,7 +129,19 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
     val alertHost = remember { SnackbarHostState() }
     val compact = LocalConfiguration.current.screenWidthDp < COMPACT_BELOW_DP
     // Whether the selected session's panes are what's on screen: not Settings, nor the list on a phone.
-    val workspaceShown = rememberUpdated(current == Screen.Main && !(compact && showList))
+    val workspaceShown = current == Screen.Main && !(compact && showList)
+    DisposableEffect(app, workspaceShown) {
+        app.workspaceShown = workspaceShown
+        onDispose { app.workspaceShown = false }
+    }
+    // Notifications and shortcuts can arrive on any screen, or before unlock.
+    LaunchedEffect(app) {
+        app.openRequests.collect {
+            screen = Screen.Main
+            showList = false
+            app.openRequestHandled()
+        }
+    }
     // Tell people when something elsewhere needs them, unless they're already looking at it.
     // Watched here, above every screen, so an alert raised while Settings is open isn't lost.
     connections.values.forEach { c ->
@@ -138,16 +150,14 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
                 c.alerts.collect { alert ->
                     val selected = app.selection.value
                     val window = c.views.value[alert.sessionId]?.activeWindow
-                    val focused = workspaceShown.value && app.foreground.value &&
+                    val focused = app.workspaceShown && app.foreground.value &&
                         selected?.serverId == alert.serverId && selected.sessionId == alert.sessionId &&
                         window?.focusedBlockId == alert.blockId && window.layerOf(alert.blockId)?.minimized != true
                     if (alert.always || !focused) {
                         scope.launch {
                             val result = alertHost.showSnackbar(alert.text, actionLabel = if (focused) null else "Open", duration = SnackbarDuration.Short)
                             if (result == SnackbarResult.ActionPerformed) {
-                                screen = Screen.Main
-                                app.requestOpen(dev.compy.Selection(alert.serverId, alert.sessionId))
-                                app.revealPane(c, alert.sessionId, alert.blockId)
+                                app.openBlock(alert.serverId, alert.sessionId, alert.blockId)
                             }
                         }
                     }
@@ -246,7 +256,8 @@ private fun MainLayout(
     val alertScope = rememberCoroutineScope()
 
     // The session may be ended from another device while it's open here.
-    if (connection != null && sessionId != null) {
+    if (connection != null && sessionId != null) key(connection) {
+        // Start with this host's values, never the previous host's last session list.
         val sessions by connection.sessions.collectAsStateWithLifecycle()
         val state by connection.state.collectAsStateWithLifecycle()
         // Its name is kept, to say which one went once it's no longer listed.
@@ -258,7 +269,9 @@ private fun MainLayout(
             connection.undo.closed.collect { if (it.sessionId == sessionId) closedHereAt = android.os.SystemClock.elapsedRealtime() }
         }
         LaunchedEffect(sessions, state, sessionId) {
-            if (state == dev.compy.rex.ConnectionState.Connected && sessions.none { it.id == sessionId }) {
+            if (state == dev.compy.rex.ConnectionState.Connected && sessions.none { it.id == sessionId } &&
+                app.selection.value == dev.compy.Selection(connection.config.id, sessionId)
+            ) {
                 // Otherwise the list just appears, with nothing to say why the session went.
                 if (android.os.SystemClock.elapsedRealtime() - closedHereAt > 10_000) {
                     onMessage(label[0]?.let { "Session “$it” has ended" } ?: "This session has ended")
@@ -271,12 +284,8 @@ private fun MainLayout(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxWidth < COMPACT_BELOW_DP.dp
         val sidebarWidth = if (maxWidth < 840.dp) 280.dp else 320.dp
-        LaunchedEffect(Unit) {
-            app.openRequests.collect {
-                onShowList(false)
-                // Handled once. Otherwise coming back from Settings replays it and leaves the list.
-                app.openRequestHandled()
-            }
+        LaunchedEffect(compact, showList) {
+            if (compact && showList) app.unreadWindows.leave()
         }
         LaunchedEffect(sessionId) { if (sessionId == null) onShowList(true) }
         if (compact) {
@@ -348,7 +357,7 @@ private fun MainLayout(
                     // Keyed, so nothing a workspace remembers or a gesture captured outlives its session.
                     key(workspaceConnection, workspaceSession) {
                         Workspace(
-                            app, workspaceConnection, workspaceSession, compact = true,
+                            app, workspaceConnection, workspaceSession, compact = true, visible = inWorkspace,
                             onShowSidebar = { onShowList(true) },
                             onOpenSaved = onOpenSaved,
                             onOpenSettings = onOpenSettings,

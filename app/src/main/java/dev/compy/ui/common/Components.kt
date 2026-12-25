@@ -30,6 +30,7 @@ import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,8 +51,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.compy.UnreadWindows
+import dev.compy.WindowKey
 import dev.compy.rex.ProgramStatus
 import dev.compy.rex.WindowView
 
@@ -235,6 +240,7 @@ fun WindowTile(
     programs: Map<String, String>,
     attention: Set<String>,
     size: Dp = 28.dp,
+    unread: Boolean = false,
 ) {
     val panes = window.blocks
     val blocks = panes.map { it.id }
@@ -255,7 +261,26 @@ fun WindowTile(
             ProgressRing(percent, size)
         }
         StatusDot(blocks, statuses, attention, Modifier.padding(0.dp))
+        if (unread) {
+            Box(
+                Modifier.align(Alignment.BottomStart)
+                    .semantics { contentDescription = "Unread" }
+                    .size(9.dp).background(MaterialTheme.colorScheme.surface, CircleShape)
+                    .padding(1.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
+            )
+        }
     }
+}
+
+@Composable
+internal fun ReadMenuItem(marks: UnreadWindows, key: WindowKey, dismiss: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(if (key in marks) "Mark as read" else "Mark as unread") },
+        onClick = {
+            marks.toggle(key)
+            dismiss()
+        },
+    )
 }
 
 @Composable

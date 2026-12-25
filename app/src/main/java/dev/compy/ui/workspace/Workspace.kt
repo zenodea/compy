@@ -165,6 +165,7 @@ import dev.compy.ui.common.ProgramNames
 import dev.compy.ui.common.RenameDialog
 import dev.compy.ui.common.RoundButton
 import dev.compy.ui.common.WindowTile
+import dev.compy.ui.common.ReadMenuItem
 import dev.compy.ui.files.PaneFilesSheets
 import dev.compy.ui.files.QuickLookSheet
 import dev.compy.ui.files.openQuickLook
@@ -198,6 +199,7 @@ fun Workspace(
     connection: ServerConnection,
     sessionId: String,
     compact: Boolean,
+    visible: Boolean = true,
     sidebarHidden: Boolean = false,
     /** True while the surrounding layout animates, when terminals shouldn't be resized yet. */
     layoutMoving: Boolean = false,
@@ -220,9 +222,17 @@ fun Workspace(
     val settings by app.settings.collectAsStateWithLifecycle()
     val titles by connection.titles.collectAsStateWithLifecycle()
     val serverView = views[sessionId]
-    // What was just tapped shows at once, before the server answers; see PendingLayout.
+    val pending by app.pendingFocus.collectAsStateWithLifecycle()
+    val request = pending?.takeIf { it.selection == controller.selection }
+    LaunchedEffect(controller, request, state, visible) {
+        if (!visible || request == null || request !== app.pendingFocus.value || state != ConnectionState.Connected) return@LaunchedEffect
+        request.windowId?.let(controller::switchWindow)
+        request.blockId?.let { app.revealPane(connection, sessionId, it) }
+        if (connection.state.value == ConnectionState.Connected) app.pendingFocus.compareAndSet(request, null)
+    }
+    // Show the chosen tab even while reconnecting, before PendingLayout can take over.
     LaunchedEffect(serverView) { controller.settle(serverView) }
-    val view = remember(serverView, controller.pending) { controller.shown(serverView) }
+    val view = remember(serverView, controller.pending, request) { controller.shown(serverView) }
     // The window as the phone shows it: zoomed here, one pane fills it, whatever the server's layout says.
     val window = view?.activeWindow?.let { controller.shown(it) }
     val detachedPanes by connection.detached.collectAsStateWithLifecycle()
@@ -307,9 +317,13 @@ fun Workspace(
         }
     }
 
-    LaunchedEffect(window?.focusedBlockId, window?.id, shownBlocks) {
+    LaunchedEffect(window?.focusedBlockId, window?.id, shownBlocks, visible, request) {
         // Typing shouldn't go to a pane that's minimized out of sight.
         controller.focusedBlockId = window?.focusedBlockId?.takeIf { it in shownBlocks } ?: shownBlocks.firstOrNull()
+        // Neither the workspace sliding out to the phone list nor a previous window is a visit.
+        if (!visible || app.selection.value != controller.selection) return@LaunchedEffect
+        if (request != null && request.windowId != window?.id) return@LaunchedEffect
+        window?.let { app.unreadWindows.visit(controller.keyFor(it.id)) }
         visitPlace(connection.config.id, sessionId, window?.id, controller.focusedBlockId)
         controller.focusedBlockId?.let {
             connection.clearAttention(it)
@@ -903,7 +917,7 @@ private fun CompactTopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Sessions", filled = false, onClick = onBack)
-        if (window != null) WindowTile(window, statuses, programs, attention, size = 24.dp)
+        if (window != null) WindowTile(window, statuses, programs, attention, size = 24.dp, unread = controller.keyFor(window.id) in controller.app.unreadWindows)
         // The title is where to go somewhere else: a tap opens Go to Anything.
         Column(
             Modifier
@@ -1203,6 +1217,7 @@ private fun ActionsMenu(
                     focused?.let { controller.sheet = WorkspaceController.Sheet.RenamePane(it) }
                 },
             )
+            if (window != null) ReadMenuItem(controller.app.unreadWindows, controller.keyFor(window.id)) { open = false }
             DropdownMenuItem(
                 text = { Text("Rename window") },
                 enabled = window != null,
@@ -1650,7 +1665,7 @@ private fun WindowOverview(
                                 .then(if (active) Modifier.onGloballyPositioned { onActiveCard(it.boundsInRoot()) } else Modifier),
                         )
                         Row(Modifier.padding(top = 8.dp).graphicsLayer { alpha = progress() }, verticalAlignment = Alignment.CenterVertically) {
-                            WindowTile(window, statuses, programs, attention, size = 22.dp)
+                            WindowTile(window, statuses, programs, attention, size = 22.dp, unread = controller.keyFor(window.id) in controller.app.unreadWindows)
                             Text(
                                 window.displayTitle(titles),
                                 Modifier.padding(start = 8.dp).weight(1f),

@@ -99,6 +99,8 @@ import androidx.compose.ui.text.font.FontFamily
 import dev.compy.AppState
 import dev.compy.BuildConfig
 import dev.compy.Selection
+import dev.compy.WindowKey
+import dev.compy.ui.common.ReadMenuItem
 import dev.compy.rex.BlockInfo
 import dev.compy.data.HostIcon
 import dev.compy.rex.ConnectionState
@@ -271,8 +273,7 @@ fun Sidebar(
                                     }
                                 },
                                 onClick = {
-                                    app.select(Selection(row.connection.config.id, row.session.id))
-                                    app.revealPane(row.connection, row.session.id, row.block.id)
+                                    app.select(Selection(row.connection.config.id, row.session.id), blockId = row.block.id)
                                     onOpened()
                                 },
                             )
@@ -905,6 +906,7 @@ private fun SessionWindowRow(
     val selected = selection?.serverId == connection.config.id && selection.sessionId == session.id && view.activeWindow?.id == window.id
     val settings by app.settings.collectAsStateWithLifecycle()
     val muted = window.id in settings.mutedTabs
+    val key = WindowKey(connection.config.id, session.id, window.id)
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -914,11 +916,10 @@ private fun SessionWindowRow(
                 subtitle = windowSubtitle(window, statuses, folders),
                 selected = selected,
                 muted = muted,
-                tile = { WindowTile(window, statuses, programs, attention) },
+                tile = { WindowTile(window, statuses, programs, attention, unread = key in app.unreadWindows) },
                 onLongClick = { menu = true },
                 onClick = {
-                    app.select(Selection(connection.config.id, session.id))
-                    connection.focusWindow(session.id, window.id)
+                    app.select(Selection(connection.config.id, session.id), windowId = window.id)
                     app.recordRecent(connection.config.id, session.id, title)
                     onOpened()
                 },
@@ -927,12 +928,12 @@ private fun SessionWindowRow(
         DropdownMenu(menu, onDismissRequest = { menu = false }, offset = DpOffset(56.dp, 0.dp)) {
             WindowPanes(title, window, statuses, attention, titles, programs, folders) { block ->
                 menu = false
-                app.select(Selection(connection.config.id, session.id))
-                app.revealPane(connection, session.id, block)
+                app.select(Selection(connection.config.id, session.id), blockId = block)
                 app.recordRecent(connection.config.id, session.id, title)
                 onOpened()
             }
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            ReadMenuItem(app.unreadWindows, key) { menu = false }
             // Kept with the settings: no attention mark, alert, notification or bell from this window.
             DropdownMenuItem(
                 text = { Text(if (muted) "Unmute alerts" else "Mute alerts") },

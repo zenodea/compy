@@ -268,8 +268,7 @@ fun AgentBoard(app: AppState, onBack: () -> Unit, onOpened: () -> Unit) {
         }
     }
     val open: (BoardCard) -> Unit = { card ->
-        app.select(Selection(card.connection.config.id, card.sessionId))
-        app.revealPane(card.connection, card.sessionId, card.blockId)
+        app.select(Selection(card.connection.config.id, card.sessionId), blockId = card.blockId)
         onOpened()
     }
     PredictiveBackSurface(onBack = onBack) {

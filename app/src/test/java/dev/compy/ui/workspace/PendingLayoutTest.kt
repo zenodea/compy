@@ -49,6 +49,15 @@ class PendingLayoutTest {
     }
 
     @Test
+    fun aTapWhileReconnectingOverridesAnEarlierWindowUntilSent() {
+        val asked = PendingLayout().with(PendingLayout.Kind.Window("w1"), 1, since = 5)
+        assertEquals("w2", asked.applyTo(view(5), requestedWindow = "w2")?.activeWindowId)
+        assertEquals("w1", asked.applyTo(view(5), requestedWindow = "closed")?.activeWindowId)
+        val sent = asked.with(PendingLayout.Kind.Window("w2"), 2, since = 6)
+        assertEquals("w2", sent.applyTo(view(6))?.activeWindowId)
+    }
+
+    @Test
     fun anOldViewThatHappensToMatchDoesNotSettleIt() {
         // Tapped w2 then back to w1 before Rex answered: the view from before both says w1 already.
         val asked = PendingLayout()

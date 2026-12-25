@@ -43,7 +43,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -108,6 +110,12 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         },
     )
     val selection: StateFlow<Selection?> = _selection.asStateFlow()
+    internal val unreadWindows = UnreadWindows()
+    @Volatile internal var workspaceShown = false
+
+    // Only the latest tap should take effect when Rex reconnects.
+    internal class FocusRequest(val selection: Selection, val windowId: String?, val blockId: String?)
+    internal val pendingFocus = MutableStateFlow<FocusRequest?>(null)
 
     private val _foreground = MutableStateFlow(false)
     val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
@@ -324,20 +332,23 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
 
     /** Opens a specific pane, such as from a notification, once its server is connected. */
     fun openBlock(serverId: String, sessionId: String, blockId: String) {
-        requestOpen(Selection(serverId, sessionId))
-        scope.launch {
-            val connection = _connections.value[serverId] ?: return@launch
-            withTimeoutOrNull(OPEN_TIMEOUT_MS) { connection.state.first { it == ConnectionState.Connected } } ?: return@launch
-            revealPane(connection, sessionId, blockId)
-        }
+        requestOpen(Selection(serverId, sessionId), blockId = blockId)
     }
 
     /** Shows a pane in the open session, however it's currently tucked away. */
-    fun revealPane(connection: ServerConnection, sessionId: String, blockId: String) {
-        scope.launch {
-            if (runCatching { connection.revealBlock(sessionId, blockId) }.getOrDefault(true) == false) {
-                showDetached(sessionId)
+    internal suspend fun revealPane(connection: ServerConnection, sessionId: String, blockId: String) {
+        try {
+            withTimeoutOrNull(OPEN_TIMEOUT_MS) {
+                if (connection.revealBlock(sessionId, blockId)) {
+                    // Don't count the old window as visited while its replacement is on the way.
+                    connection.views.first { it[sessionId]?.activeWindow?.layerOf(blockId) != null }
+                } else {
+                    showDetached(sessionId)
+                }
             }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (connection.state.value == ConnectionState.Connected) notice(e.message ?: "Couldn't open this pane")
         }
     }
 
@@ -367,18 +378,16 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         }
     }
 
-    fun select(selection: Selection?) {
+    fun select(selection: Selection?, windowId: String? = null, blockId: String? = null) {
+        pendingFocus.value = if (selection != null && (windowId != null || blockId != null)) {
+            FocusRequest(selection, windowId, blockId)
+        } else null
         _selection.value = selection
-        remember(selection)
-    }
-
-    private fun remember(selection: Selection?) {
         updateSettings { it.copy(lastServerId = selection?.serverId, lastSessionId = selection?.sessionId) }
     }
 
-    fun requestOpen(selection: Selection) {
-        _selection.value = selection
-        remember(selection)
+    fun requestOpen(selection: Selection, windowId: String? = null, blockId: String? = null) {
+        select(selection, windowId, blockId)
         _openRequests.tryEmit(selection)
     }
 

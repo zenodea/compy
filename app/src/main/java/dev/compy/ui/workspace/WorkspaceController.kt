@@ -12,6 +12,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import dev.compy.AppState
+import dev.compy.Selection
+import dev.compy.WindowKey
+import dev.compy.rex.ConnectionState
 import dev.compy.data.KeyDef
 import dev.compy.data.SizeMode
 import dev.compy.rex.ForwardTarget
@@ -68,6 +71,7 @@ class WorkspaceController(
     private val fitted = HashMap<String, Grid>()
     private var sizesHeld = false
 
+    internal val selection = Selection(connection.config.id, sessionId)
     var focusedBlockId by mutableStateOf<String?>(null)
 
     /** Tabs, panes, zooms and minimizes asked for that the server hasn't shown back yet; see [PendingLayout]. */
@@ -76,17 +80,29 @@ class WorkspaceController(
     private var nextPending = 0L
 
     /** The session as the screen should show it: the server's view with what was just asked laid over it. */
-    fun shown(view: SessionView?): SessionView? = pending.applyTo(view)
+    fun shown(view: SessionView?): SessionView? {
+        val request = app.pendingFocus.value?.takeIf { it.selection == selection }
+        return pending.applyTo(view, request?.windowId)
+    }
 
     /** Called with each new view from the server, to let go of what it now shows. */
     fun settle(view: SessionView?) {
         pending = pending.settledBy(view)
     }
 
+    internal fun keyFor(windowId: String) = WindowKey(connection.config.id, sessionId, windowId)
+
     /** Shows the window [windowId] at once and asks Rex to switch to it. */
     fun showWindow(windowId: String) {
-        val view = connection.views.value[sessionId]
-        if (shown(view)?.activeWindowId == windowId) return
+        if (connection.state.value != ConnectionState.Connected || app.pendingFocus.value != null) {
+            app.select(selection, windowId = windowId)
+        } else if (shown(connection.views.value[sessionId])?.activeWindowId != windowId) {
+            switchWindow(windowId)
+        }
+    }
+
+    /** The cached window may already look selected even if Rex changed it while we were offline. */
+    internal fun switchWindow(windowId: String) {
         ask(PendingLayout.Kind.Window(windowId), "Couldn't switch windows") { failed, done ->
             connection.focusWindow(sessionId, windowId, failed, done)
         }

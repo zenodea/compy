@@ -180,19 +180,15 @@ fun GoToAnything(app: AppState, onFolder: ((String) -> Unit)? = null, onClose: (
 
 /** Goes to a place: opens its session, then shows its window or pane however it's tucked away. */
 private fun go(app: AppState, place: Place) {
-    val connection = app.connections.value[place.serverId] ?: return
+    if (place.serverId !in app.connections.value) return
     // Selects the session, and on a phone leaves the session list for it.
-    app.requestOpen(Selection(place.serverId, place.sessionId))
-    when (place.kind) {
-        PlaceKind.Session -> Unit
-        PlaceKind.Tab -> place.windowId?.let {
-            connection.focusWindow(place.sessionId, it)
-            app.recordRecent(place.serverId, place.sessionId, place.title)
-        }
-        PlaceKind.Pane -> place.blockId?.let { app.revealPane(connection, place.sessionId, it) }
-        PlaceKind.Detached -> app.showDetached(place.sessionId)
-        PlaceKind.Folder -> Unit
-    }
+    app.requestOpen(
+        Selection(place.serverId, place.sessionId),
+        windowId = place.windowId.takeIf { place.kind == PlaceKind.Tab },
+        blockId = place.blockId.takeIf { place.kind == PlaceKind.Pane },
+    )
+    if (place.kind == PlaceKind.Tab) app.recordRecent(place.serverId, place.sessionId, place.title)
+    if (place.kind == PlaceKind.Detached) app.showDetached(place.sessionId)
     visitPlace(place.serverId, place.sessionId, place.windowId, place.blockId)
 }
 

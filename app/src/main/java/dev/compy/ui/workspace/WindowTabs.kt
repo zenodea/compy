@@ -29,14 +29,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.rex.SessionView
@@ -45,6 +48,7 @@ import dev.compy.rex.WindowType
 import dev.compy.rex.WindowView
 import dev.compy.ui.common.LocalHaptics
 import dev.compy.ui.common.Motion
+import dev.compy.ui.common.ReadMenuItem
 import dev.compy.ui.common.RenameDialog
 import dev.compy.ui.common.RoundButton
 import dev.compy.ui.common.WindowTile
@@ -55,7 +59,7 @@ private val TAB_HEIGHT = 48.dp
 private val TAB_GAP = 2.dp
 private val TAB_MIN = 72.dp
 private val TAB_MAX = 128.dp
-private val CAPSULE_PAD = 3.dp
+private val CAPSULE_INSET = 8.dp
 private val BUTTON = 40.dp
 private val ROW_GAP = 4.dp
 private val SIDE_PAD = 8.dp
@@ -86,12 +90,12 @@ internal fun WindowTabs(controller: WorkspaceController, view: SessionView, onMe
     val density = LocalDensity.current
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val room = maxWidth - SIDE_PAD * 2 - (BUTTON + ROW_GAP) * 2 - CAPSULE_PAD * 2
+        val room = maxWidth - SIDE_PAD * 2 - (BUTTON + ROW_GAP) * 2 - CAPSULE_INSET * 2
         val count = windows.size.coerceAtLeast(1)
         val tabWidth = ((room - TAB_GAP * (count - 1)) / count).coerceIn(TAB_MIN, TAB_MAX)
-        val step = with(density) { (tabWidth + TAB_GAP).toPx() }
-        val tabPx = with(density) { tabWidth.toPx() }
-        val padPx = with(density) { CAPSULE_PAD.toPx() }
+        // Match Row's pixel rounding, or the scroll target drifts by pixels on long rows.
+        val tabPx = with(density) { tabWidth.roundToPx() }
+        val step = with(density) { tabPx + TAB_GAP.roundToPx() }
 
         // Where the marker sits, counted in tabs. It slides to a newly chosen tab, but jumps when
         // only the chosen tab's place changed, as when a window before it closed.
@@ -104,13 +108,14 @@ internal fun WindowTabs(controller: WorkspaceController, view: SessionView, onMe
         }
         // Scroll only to bring the chosen tab into sight, never to center it.
         val viewport = scroll.viewportSize
-        LaunchedEffect(activeIndex, viewport, step) {
+        LaunchedEffect(activeId, activeIndex, viewport, step) {
             if (viewport <= 0) return@LaunchedEffect
-            val left = activeIndex * step
-            val right = left + tabPx + padPx * 2
+            val margin = minOf((viewport - tabPx).coerceAtLeast(0) / 2, with(density) { 10.dp.roundToPx() })
+            val left = (activeIndex * step - margin).coerceAtLeast(0)
+            val right = (activeIndex * step + tabPx + margin - viewport).coerceAtMost(scroll.maxValue)
             when {
-                left < scroll.value -> scroll.animateScrollTo(left.toInt(), Motion.move())
-                right > scroll.value + viewport -> scroll.animateScrollTo((right - viewport).toInt(), Motion.move())
+                left < scroll.value -> scroll.animateScrollTo(left, Motion.move())
+                right > scroll.value -> scroll.animateScrollTo(right, Motion.move())
             }
         }
 
@@ -130,19 +135,37 @@ internal fun WindowTabs(controller: WorkspaceController, view: SessionView, onMe
                         val inset = 4.dp.toPx()
                         drawRoundRect(capsule, Offset(0f, inset), Size(size.width, size.height - inset * 2), CornerRadius(size.height / 2))
                     }
+                    // Keep partial tabs inside the rounded ends and fade them into the capsule.
+                    .padding(horizontal = CAPSULE_INSET)
+                    .drawWithCache {
+                        val rtl = layoutDirection == LayoutDirection.Rtl
+                        val edge = minOf(14.dp.toPx(), size.width / 3)
+                        val clear = capsule.copy(alpha = 0f)
+                        val left = Brush.horizontalGradient(listOf(capsule, clear), endX = edge)
+                        val right = Brush.horizontalGradient(listOf(clear, capsule), startX = size.width - edge)
+                        val inset = 7.dp.toPx()
+                        val bounds = Size(size.width, size.height - 2 * inset)
+                        onDrawWithContent {
+                            drawContent()
+                            if (if (rtl) scroll.canScrollForward else scroll.canScrollBackward) drawRect(left, Offset(0f, inset), bounds)
+                            if (if (rtl) scroll.canScrollBackward else scroll.canScrollForward) drawRect(right, Offset(0f, inset), bounds)
+                        }
+                    }
                     .horizontalScroll(scroll)
                     // Read while drawing, so the slide never recomposes the tabs.
                     .drawBehind {
-                        val inset = 4.dp.toPx() + padPx
+                        val inset = 7.dp.toPx()
                         val h = size.height - inset * 2
-                        drawRoundRect(chosen, Offset(padPx + marker.value * step, inset), Size(tabPx, h), CornerRadius(h / 2))
-                    }
-                    .padding(horizontal = CAPSULE_PAD),
+                        val start = marker.value * step
+                        val x = if (layoutDirection == LayoutDirection.Rtl) size.width - start - tabPx else start
+                        drawRoundRect(chosen, Offset(x, inset), Size(tabPx.toFloat(), h), CornerRadius(h / 2))
+                    },
                 horizontalArrangement = Arrangement.spacedBy(TAB_GAP),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 windows.forEach { window ->
                     val active = window.id == activeId
+                    val key = controller.keyFor(window.id)
                     val textColor by animateColorAsState(if (active) scheme.onSecondaryContainer else scheme.onSurfaceVariant, Motion.effects(), label = "tab")
                     Box {
                         Row(
@@ -166,7 +189,7 @@ internal fun WindowTabs(controller: WorkspaceController, view: SessionView, onMe
                                 .padding(horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            WindowTile(window, statuses, programs, attention, size = 20.dp)
+                            WindowTile(window, statuses, programs, attention, size = 20.dp, unread = key in controller.app.unreadWindows)
                             Text(
                                 window.displayTitle(titles),
                                 Modifier.padding(start = 5.dp),
@@ -189,6 +212,7 @@ internal fun WindowTabs(controller: WorkspaceController, view: SessionView, onMe
                                     move?.let { connection.moveWindow(controller.sessionId, window.id, it.beforeWindowId, onMessage) }
                                 })
                             }
+                            ReadMenuItem(controller.app.unreadWindows, key) { menuFor = null }
                             val muted = window.id in settings.mutedTabs
                             DropdownMenuItem(text = { Text(if (muted) "Unmute alerts" else "Mute alerts") }, onClick = {
                                 menuFor = null
