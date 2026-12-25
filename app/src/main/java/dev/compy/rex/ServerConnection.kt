@@ -31,6 +31,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import okhttp3.OkHttpClient
+import okio.ByteString.Companion.encodeUtf8
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import dev.compy.rex.agent.ChatImage
 import dev.compy.rex.files.FetchProgress
@@ -42,6 +44,14 @@ import dev.compy.rex.files.fetchPath
 import dev.compy.rex.files.listDir
 import dev.compy.rex.stream.TerminalColors
 import dev.compy.rex.stream.TerminalSession
+
+/** Only a timestamped question can be answered inline. Never persist the question text itself. */
+internal fun ProgramStatus.replyIdentity(): String? {
+    if (!isBlocked || updatedAt == null || runCatching { Instant.parse(updatedAt) }.isFailure) return null
+    // since is a phone-local clock and changes when Android restarts the process.
+    val fields = listOf(state, updatedAt, app, kind, message, task, progress?.toString())
+    return JsonArray(fields.map { JsonPrimitive(it) }).toString().encodeUtf8().sha256().hex()
+}
 
 sealed interface ConnectionState {
     data object Connecting : ConnectionState
@@ -199,6 +209,7 @@ class ServerConnection(
     private var stopped = false
     @Volatile private var streamsPaused = false
 
+    private val sending = ConcurrentHashMap.newKeySet<String>()
     private val attached = ConcurrentHashMap.newKeySet<String>()
     /** The control API revision the server agreed to on this connection. */
     @Volatile private var apiRevision = 0
@@ -272,18 +283,23 @@ class ServerConnection(
         _state.value = ConnectionState.Offline("Paused")
     }
 
-    /** An explicit upload or notification reply needs control, not a running terminal stream. */
-    private suspend fun withControl(checkSocket: Boolean = false, action: suspend () -> Unit) {
+    /** Keep control alive through the entire transfer, even if the app locks during an upload. */
+    private suspend fun withControl(checkSocket: Boolean = false, requireConnected: Boolean = false, action: suspend () -> Unit) {
         val existing = synchronized(connectLock) {
             if (stopped) throw RexError("disconnected", "Server removed", 0)
+            if (requireConnected && (control == null || state.value != ConnectionState.Connected)) {
+                throw RexError("disconnected", "Not connected to ${_label.value}", 0)
+            }
             activeTransfers++
             if (attempt == null) startConnecting()
             control
         }
         try {
             if (checkSocket && existing != null) probe(existing)
-            withTimeoutOrNull(15_000) { state.first { it == ConnectionState.Connected } }
-                ?: throw RexError("timeout", SLOW_ANSWER, 0)
+            if (!requireConnected) {
+                withTimeoutOrNull(15_000) { state.first { it == ConnectionState.Connected } }
+                    ?: throw RexError("timeout", SLOW_ANSWER, 0)
+            }
             action()
         } finally {
             synchronized(connectLock) {
@@ -309,18 +325,47 @@ class ServerConnection(
         if (views.value.isNotEmpty()) learnHostTheme()
     }
 
-    suspend fun sendNotificationReply(sessionId: String, blockId: String, text: String, beforePaste: () -> Unit) = withControl(checkSocket = true) {
-        sendMessage(sessionId, blockId, text, enter = true, beforePaste = beforePaste)
-    }
+    suspend fun sendNotificationReply(sessionId: String, blockId: String, text: String, report: String, beforePaste: () -> Unit) =
+        whileSending(blockId) {
+            withControl(checkSocket = true) {
+                deliverMessage(sessionId, blockId, text, enter = true, report, beforePaste)
+            }
+        }
 
     suspend fun sendReply(sessionId: String, blockId: String, text: String) =
         sendMessage(sessionId, blockId, text, enter = true)
 
     /** Wait for the paste acknowledgement before sending Enter. Never replay either operation. */
-    suspend fun sendMessage(sessionId: String, blockId: String, text: String, enter: Boolean, beforePaste: () -> Unit = {}) {
+    suspend fun sendMessage(sessionId: String, blockId: String, text: String, enter: Boolean, beforeSend: suspend () -> Unit = {}) =
+        whileSending(blockId) {
+            withControl(requireConnected = true) {
+                deliverMessage(sessionId, blockId, text, enter, beforeSend = beforeSend)
+            }
+        }
+
+    /** Never interleave two paste/Enter pairs or queue a reply behind a different question. */
+    private suspend fun whileSending(blockId: String, send: suspend () -> Unit) {
+        if (!sending.add(blockId)) throw RexError("sending", "Already sending a message to this pane", 0)
+        try {
+            send()
+        } finally {
+            sending.remove(blockId)
+        }
+    }
+
+    private suspend fun deliverMessage(
+        sessionId: String, blockId: String, text: String, enter: Boolean,
+        report: String? = null, beforePaste: () -> Unit = {}, beforeSend: suspend () -> Unit = {},
+    ) {
         val c = control?.takeIf { state.value == ConnectionState.Connected }
             ?: throw RexError("disconnected", "Not connected to ${_label.value}", 0)
         ensureAttached(sessionId)
+        beforeSend()
+        // A notification can outlive its program. Check the live pane on the socket that will type,
+        // never the cached status (which can still be from before the phone went offline).
+        if (report != null && c.programStatus(sessionId, blockId)?.replyIdentity() != report) {
+            throw RexError("stale_reply", "This program is no longer asking the same question", 0)
+        }
         currentCoroutineContext().ensureActive()
         if (control !== c) throw RexError("disconnected", "Connection changed before sending", 0)
         if (text.isNotEmpty()) {
@@ -572,6 +617,11 @@ class ServerConnection(
     /** Counts the status reads asked of each block, so an answer that arrives late is dropped. */
     private val statusAsks = ConcurrentHashMap<String, Int>()
 
+    private suspend fun RexControl.programStatus(sessionId: String, blockId: String): ProgramStatus? {
+        val result = call("com.superlogical.terminal.program_status", ids(sessionId, blockId)).obj()
+        return mostUrgent(result?.get("records").arr().orEmpty().mapNotNull(::parseStatusRecord))
+    }
+
     /**
      * Reads every status record a pane holds and takes the most urgent as its status, or none
      * when it has no record left. With [announce], a status that is news marks the pane and
@@ -580,11 +630,9 @@ class ServerConnection(
     private suspend fun readStatus(sessionId: String, blockId: String, announce: Boolean = false) {
         val ask = statusAsks.merge(blockId, 1, Int::plus)
         try {
-            val result = control?.call("com.superlogical.terminal.program_status", ids(sessionId, blockId)).obj()
+            val status = control?.programStatus(sessionId, blockId)
             if (statusAsks[blockId] != ask) return
-            val records = result?.get("records").arr().orEmpty().mapNotNull { parseStatusRecord(it) }
             val previous = _statuses.value[blockId]
-            val status = mostUrgent(records)
             setStatus(blockId, status)
             if (!announce || status == null || previous?.state == status.state) return
             if (status.isDone || status.isBlocked || status.isError) markAttention(blockId)
