@@ -66,7 +66,7 @@ sealed interface FilePreview {
 }
 
 /** One open file sheet: the file a pane named, and what is known of it so far. */
-class FileSheet(val blockId: String, val ref: PathRef) {
+class FileSheet(val blockId: String, val ref: PathRef, val heading: String? = null) {
     var file by mutableStateOf<RemoteFile?>(null)
     var error by mutableStateOf<String?>(null)
     var preview by mutableStateOf<FilePreview>(FilePreview.Loading)
@@ -115,10 +115,10 @@ class PaneFiles(internal val controller: WorkspaceController, private val contex
     private val cacheRoot get() = File(context.cacheDir, CACHE_FOLDER)
 
     /** Opens the file sheet for a path a pane wrote, or the folder browser if it names a folder. */
-    fun open(blockId: String, raw: String) {
+    fun open(blockId: String, raw: String, heading: String? = null) {
         val ref = parsePathRef(raw) ?: return controller.showMessage("That doesn't look like a path")
         closeSheet()
-        val sheet = FileSheet(blockId, ref)
+        val sheet = FileSheet(blockId, ref, heading)
         this.sheet = sheet
         sheet.job = app.scope.launch(Dispatchers.Main) {
             try {

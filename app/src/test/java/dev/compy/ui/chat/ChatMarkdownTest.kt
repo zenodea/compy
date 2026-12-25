@@ -29,7 +29,7 @@ class ChatMarkdownTest {
                 MdBlock.Item("•", 0, "one"),
                 MdBlock.Item("•", 1, "nested"),
                 MdBlock.Item("1.", 0, "numbered"),
-                MdBlock.Code("val x = 1"),
+                MdBlock.Code("val x = 1", "kotlin"),
                 MdBlock.Quote("quoted"),
             ),
             blocks,
@@ -38,7 +38,7 @@ class ChatMarkdownTest {
 
     @Test fun linesUpTables() {
         val blocks = markdownBlocks("| a | long |\n|---|---|\n| bb | c |")
-        assertEquals(listOf(MdBlock.Code("a   long\nbb  c")), blocks)
+        assertEquals("a   long\nbb  c", (blocks.single() as MdBlock.Table).aligned())
     }
 
     @Test fun stripsInlineMarks() {
@@ -56,6 +56,19 @@ class ChatMarkdownTest {
         assertEquals("docs and file", text.text)
         val links = text.getLinkAnnotations(0, text.length).map { (it.item as LinkAnnotation.Url).url }
         assertEquals(listOf("https://x.dev"), links)
+    }
+
+    @Test fun imageTextNeverOpensANetworkLink() {
+        val text = inlineMarkdown("![Diagram](https://example.org/pic.jpg) [wiki](https://example.org/a_(b))", Color.Gray, Color.Blue)
+        assertEquals("Diagram wiki", text.text)
+        val links = text.getLinkAnnotations(0, text.length).map { (it.item as LinkAnnotation.Url).url }
+        assertEquals(listOf("https://example.org/a_(b)"), links)
+    }
+
+    @Test fun rejectsMalformedOrMisleadingWebAddresses() {
+        val text = inlineMarkdown("[a](https:///empty) [b](https://example.com@other.example) [c](data:text/html,abc)", Color.Gray, Color.Blue)
+        assertEquals("a b c", text.text)
+        assertEquals(0, text.getLinkAnnotations(0, text.length).size)
     }
 
     @Test fun aLinkStartsAtItsOwnBracket() {

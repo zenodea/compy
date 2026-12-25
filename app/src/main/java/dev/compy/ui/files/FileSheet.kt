@@ -29,7 +29,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AudioFile
@@ -53,12 +55,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +84,7 @@ import androidx.compose.ui.unit.sp
 import dev.compy.rex.files.FileKind
 import dev.compy.rex.files.RemoteFile
 import dev.compy.rex.files.extensionOf
+import dev.compy.rex.files.joinPath
 import dev.compy.rex.files.parentPath
 import dev.compy.rex.shortFolder
 import dev.compy.ui.common.LocalHaptics
@@ -102,7 +113,7 @@ internal fun fileIcon(name: String, kind: FileKind?): ImageVector {
         ext in setOf("mp4", "mov", "mkv", "avi", "webm", "m4v") -> Icons.Rounded.Movie
         ext in setOf("mp3", "m4a", "wav", "flac", "ogg", "opus", "aac") -> Icons.Rounded.AudioFile
         ext in CODE_EXTENSIONS -> Icons.Rounded.Code
-        kind == FileKind.Text || ext in setOf("txt", "md", "log", "csv") -> Icons.Rounded.Description
+        kind == FileKind.Text || isMarkdown(name) || ext in setOf("txt", "log", "csv") -> Icons.Rounded.Description
         else -> Icons.Rounded.InsertDriveFile
     }
 }
@@ -133,7 +144,7 @@ private fun FileSheetView(files: PaneFiles, sheet: FileSheet) {
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = scheme.surfaceContainer,
     ) {
-        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 16.dp).navigationBarsPadding()) {
+        Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(scheme.surfaceContainerHighest),
@@ -172,7 +183,11 @@ private fun FileSheetView(files: PaneFiles, sheet: FileSheet) {
                         )
                     }
                     is FilePreview.Pdf -> PdfPreview(shown.pages, name)
-                    is FilePreview.Text -> TextPreview(context, shown, file)
+                    is FilePreview.Text -> TextPreview(context, shown, file, sheet.heading) { destination ->
+                        val relative = destination.substringBefore('#')
+                        val path = parentPath(sheet.path)?.let { joinPath(it, relative) } ?: relative
+                        files.open(sheet.blockId, path, destination.substringAfter('#', "").ifEmpty { null })
+                    }
                     is FilePreview.Other -> Message(fileIcon(name, sheet.kind), shown.note ?: typeText(name))
                     else -> Unit
                 }
@@ -281,8 +296,17 @@ private fun Message(icon: ImageVector, text: String) {
 }
 
 @Composable
-private fun TextPreview(context: android.content.Context, preview: FilePreview.Text, file: RemoteFile?) {
+private fun TextPreview(
+    context: android.content.Context,
+    preview: FilePreview.Text,
+    file: RemoteFile?,
+    heading: String?,
+    onOpenPath: (String) -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
+    val markdown = file != null && isMarkdown(file.name)
+    var rendered by rememberSaveable(preview) { mutableStateOf(markdown && preview.line == null) }
+    val modes = rememberSaveableStateHolder()
     val list = rememberLazyListState()
     val target = preview.line?.takeIf { it in 1..preview.lines.size }
     LaunchedEffect(preview) {
@@ -291,27 +315,43 @@ private fun TextPreview(context: android.content.Context, preview: FilePreview.T
     }
     val gutter = preview.lines.size.toString().length
     Column {
-        LazyColumn(
-            Modifier.fillMaxWidth().heightIn(max = 340.dp).clip(RoundedCornerShape(14.dp)).background(scheme.surfaceContainerHighest),
-            state = list,
-            contentPadding = PaddingValues(vertical = 10.dp),
-        ) {
-            itemsIndexed(preview.lines) { index, line ->
-                val focused = index + 1 == target
-                Row(
-                    Modifier.fillMaxWidth()
-                        .then(if (focused) Modifier.background(scheme.primary.copy(alpha = 0.16f)) else Modifier)
-                        .padding(horizontal = 10.dp),
-                ) {
-                    Text(
-                        (index + 1).toString().padStart(gutter),
-                        Modifier.widthIn(min = (gutter * 7 + 4).dp).padding(end = 10.dp),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = if (focused) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.6f),
-                    )
-                    Text(line, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp, color = scheme.onSurface)
+        if (markdown) {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                SegmentedButton(rendered, { rendered = true }, SegmentedButtonDefaults.itemShape(0, 2), label = { Text("Preview") })
+                SegmentedButton(!rendered, { rendered = false }, SegmentedButtonDefaults.itemShape(1, 2), label = { Text("Source") })
+            }
+        }
+        val area = Modifier.fillMaxWidth().heightIn(max = 340.dp).clip(RoundedCornerShape(14.dp))
+        if (rendered) {
+            modes.SaveableStateProvider("preview") {
+                MarkdownDocument(
+                    remember(preview) { preview.lines.joinToString("\n") },
+                    area.background(scheme.surface), heading, onOpenPath,
+                )
+            }
+        } else {
+            LazyColumn(
+                area.background(scheme.surfaceContainerHighest),
+                state = list,
+                contentPadding = PaddingValues(vertical = 10.dp),
+            ) {
+                itemsIndexed(preview.lines) { index, line ->
+                    val focused = index + 1 == target
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .then(if (focused) Modifier.background(scheme.primary.copy(alpha = 0.16f)) else Modifier)
+                            .padding(horizontal = 10.dp),
+                    ) {
+                        Text(
+                            (index + 1).toString().padStart(gutter),
+                            Modifier.widthIn(min = (gutter * 7 + 4).dp).padding(end = 10.dp),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = if (focused) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        )
+                        Text(line, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp, color = scheme.onSurface)
+                    }
                 }
             }
         }
