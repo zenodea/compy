@@ -701,8 +701,10 @@ fun Workspace(
                         } else if (view != null) {
                             Column {
                                 UploadStrip(controller)
-                                if (imeVisible && !controller.editing && !finding && !palette) {
-                                    KeyBar(controller)
+                                val target = controller.focusedBlockId
+                                if (imeVisible && target != null && !controller.editing && !finding && !palette) {
+                                    // Chat search and the message field both own their keyboard, not the shell.
+                                    if (!app.chatShown(target, settings) || !controller.hasChatAgent(target)) KeyBar(controller)
                                 }
                             }
                         }

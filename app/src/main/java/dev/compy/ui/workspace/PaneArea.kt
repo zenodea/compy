@@ -1241,6 +1241,16 @@ private fun BoxScope.ArrangeOverlay(
     }
 }
 
+/** A saved chat choice only applies while the pane still runs a supported agent. */
+@Composable
+internal fun WorkspaceController.hasChatAgent(blockId: String): Boolean {
+    val programs by connection.programs.collectAsStateWithLifecycle()
+    val statuses by connection.statuses.collectAsStateWithLifecycle()
+    val statusApp = statuses[blockId]?.app
+    val process = programs[blockId]
+    return remember(statusApp, process) { ProgramNames.candidates(statusApp, process).any { it in CHAT_AGENTS } }
+}
+
 /** One terminal pane: the rounded surface, the terminal view and any connection notice. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1270,13 +1280,8 @@ fun TerminalPane(
     TerminalTheme(app, session)
     val latestTap = rememberUpdated(onTapped)
     val haptics = LocalHaptics.current
-    val programs by controller.connection.programs.collectAsStateWithLifecycle()
-    val statuses by controller.connection.statuses.collectAsStateWithLifecycle()
-    val statusApp = statuses[blockId]?.app
-    val process = programs[blockId]
-    val agent = remember(statusApp, process) { ProgramNames.candidates(statusApp, process).firstOrNull { it in CHAT_AGENTS } }
-    // Remembered with the app, not with this screen: a pane comes back as it was last seen.
-    val chat = agent != null && app.chatShown(blockId, settings)
+    val agent = controller.hasChatAgent(blockId)
+    val chat = agent && app.chatShown(blockId, settings)
     val keyboard = LocalSoftwareKeyboardController.current
     val terminalLook = remember(settings) { settings.terminalLook() }
     // A pane that is still connecting shows the color its terminal will have.
@@ -1354,7 +1359,7 @@ fun TerminalPane(
                 )
             }
         }
-        if (agent != null && interactive) {
+        if (agent && interactive) {
             ChatToggle(
                 chat,
                 onClick = {
@@ -1412,7 +1417,7 @@ fun TerminalPane(
         )
         AnimatedVisibility(
             online && !leaving && state == TerminalSession.State.Closed,
-            Modifier.align(Alignment.TopEnd).padding(top = if (agent != null) 46.dp else 8.dp, end = 8.dp),
+            Modifier.align(Alignment.TopEnd).padding(top = if (agent) 46.dp else 8.dp, end = 8.dp),
             enter = fadeIn(Motion.enter(Motion.SHORT)),
             exit = fadeOut(Motion.exit()),
         ) {
