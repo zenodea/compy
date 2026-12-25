@@ -415,7 +415,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        sizeChangedAt = SystemClock.uptimeMillis()
+        // Keyboard clipping changes the view height, not the grid. Only a new grid needs a fit wait.
         reportGrid()
     }
 

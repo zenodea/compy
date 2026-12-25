@@ -9,6 +9,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationSource
+import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -46,6 +52,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -113,11 +122,19 @@ private val PageMarkerRoom = 6.dp
 private val PageDot = 4.dp
 private val PageDotLong = 12.dp
 
+/** Track the keyboard in pixels, including reversals. Switching between two open IMEs keeps the row full. */
+internal fun visibleKeyHeight(height: Int, bottom: Int, bars: Int, source: Int, target: Int): Int {
+    if (bottom <= bars) return 0
+    if (source > bars && target > bars) return height
+    val travel = maxOf(source, target, bottom) - bars
+    return (height * ((bottom - bars).toFloat() / travel)).roundToInt()
+}
+
 /**
  * Swipeable pages of extra keys above the keyboard. Modifiers latch for
  * the next key, and a second tap holds them on.
  */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun KeyBar(
     controller: WorkspaceController,
@@ -125,8 +142,23 @@ fun KeyBar(
 ) {
     val settings by controller.app.settings.collectAsStateWithLifecycle()
     val pages = settings.keyBarPages.filter { it.isNotEmpty() }
+    if (pages.isEmpty()) return
+    val ime = WindowInsets.ime
+    val source = WindowInsets.imeAnimationSource
+    val target = WindowInsets.imeAnimationTarget
+    val navigation = WindowInsets.navigationBars
     Row(
         modifier
+            .clipToBounds()
+            .layout { measurable, constraints ->
+                // Reveal the fixed-size keys in the same layout pass as the moving keyboard.
+                val bottom = ime.getBottom(this)
+                val bars = navigation.getBottom(this)
+                if (bottom <= bars) return@layout layout(constraints.maxWidth, 0) {}
+                val row = measurable.measure(constraints)
+                val shown = visibleKeyHeight(row.height, bottom, bars, source.getBottom(this), target.getBottom(this))
+                layout(row.width, shown) { row.place(0, 0) }
+            }
             .fillMaxWidth()
             .height(52.dp)
             .padding(horizontal = 4.dp),

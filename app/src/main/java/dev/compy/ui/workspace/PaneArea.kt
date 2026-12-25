@@ -219,7 +219,6 @@ fun PaneArea(
     val room = remember(window.id) { KeyboardRoom() }
     val ime = WindowInsets.ime
     val bars = WindowInsets.navigationBars
-    val imeVisible = rememberUpdated(WindowInsets.isImeVisible)
     val overrides = remember(window.id) { mutableStateMapOf<String, Float>() }
     // Panes already here when the window opens shouldn't animate in.
     val known = remember(window.id) { mutableSetOf<String>() }
@@ -233,7 +232,7 @@ fun PaneArea(
             // What the workspace adds under its content for the keyboard, over what it leaves
             // for the navigation bar anyway. Read here, so the keyboard sliding only lays out.
             val bar = bars.getBottom(this)
-            val taken = ime.getBottom(this) + (if (imeVisible.value) 0 else bar) - bar
+            val taken = (ime.getBottom(this) - bar).coerceAtLeast(0)
             val height = constraints.maxHeight
             if (taken == 0) {
                 room.rest = height
@@ -1042,7 +1041,8 @@ internal fun moveDrop(window: WindowView, fx: Float, fy: Float, moving: String):
 
 /** The mini window under the finger and the highlight showing where it would land. */
 @Composable
-fun PaneSpawnOverlay(spawn: PaneSpawn, drop: SpawnDrop?, area: Rect?, modifier: Modifier = Modifier) {
+fun PaneSpawnOverlay(spawn: PaneSpawn, drop: SpawnDrop?, bounds: State<Rect?>, modifier: Modifier = Modifier) {
+    val area = bounds.value
     val halfGap = LocalPaneLook.current.gap / 2
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(12.dp)

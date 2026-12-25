@@ -53,13 +53,13 @@ object Motion {
     /** For what stays on screen and changes place or size at a set pace. */
     fun <T> move(duration: Int = MEDIUM): FiniteAnimationSpec<T> = tween(duration, easing = Standard)
 
-    /** For places and sizes: panes, floating panes, the marker under the chosen tab. */
-    fun <T> spatial(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.9f, stiffness = 700f)
+    /** Stop at the destination: even a small overshoot moves a full-height pane several pixels. */
+    fun <T> spatial(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 700f)
 
-    fun spatialOffset(): FiniteAnimationSpec<IntOffset> = spring(0.9f, 700f, IntOffset.VisibilityThreshold)
+    fun spatialOffset(): FiniteAnimationSpec<IntOffset> = spring(1f, 700f, IntOffset.VisibilityThreshold)
 
     /** [spatial] for places given as fractions of a window, which must settle to well under a pixel. */
-    fun spatialFraction(): FiniteAnimationSpec<Float> = spring(0.9f, 700f, visibilityThreshold = 0.0002f)
+    fun spatialFraction(): FiniteAnimationSpec<Float> = spring(1f, 700f, visibilityThreshold = 0.0002f)
 
     /** For see-through and color, which should never bounce. */
     fun <T> effects(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 1600f)

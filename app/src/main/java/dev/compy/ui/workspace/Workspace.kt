@@ -78,7 +78,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -275,8 +274,6 @@ fun Workspace(
     val haptics = LocalHaptics.current
     // Lift notices above the keyboard and its extra keys.
     val snackbarLift = LocalSnackbarLift.current
-    val areaBottom = areaBounds?.bottom
-    LaunchedEffect(areaBottom) { if (areaBottom != null) snackbarLift.px = (rootView.height - areaBottom).toInt().coerceAtLeast(0) }
     DisposableEffect(snackbarLift) { onDispose { snackbarLift.px = 0 } }
     // A terminal bell is easy to miss on a phone, so feel it when it's from a pane on screen.
     LaunchedEffect(connection, sessionId) {
@@ -312,7 +309,6 @@ fun Workspace(
         onDispose { rootView.keepScreenOn = false }
     }
 
-    val imeVisible = WindowInsets.isImeVisible
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val arrangeInset = animateDpAsState(if (arranging) 28.dp else 0.dp, Motion.spatial(), label = "arrange")
@@ -360,9 +356,8 @@ fun Workspace(
 
     val spawn = remember(sessionId) { PaneSpawn() }
     var origin by remember { mutableStateOf(Offset.Zero) }
-    val localArea = areaBounds?.translate(-origin)
+    val latestArea = remember { derivedStateOf { areaBounds?.translate(-origin) } }
     val latestWindow = rememberUpdated(window)
-    val latestArea = rememberUpdated(localArea)
     val latestDensity = rememberUpdated(LocalDensity.current)
     fun dropAt(point: Offset?): SpawnDrop? {
         val shown = latestWindow.value ?: return null
@@ -516,8 +511,9 @@ fun Workspace(
                 .fillMaxSize()
                 .zIndex(1f)
                 .statusBarsPadding()
-                .imePadding()
-                .then(if (imeVisible) Modifier else Modifier.navigationBarsPadding()),
+                // Both modifiers consume insets: use the larger bottom edge for every frame.
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
             if (compact) {
                 Box(Modifier.graphicsLayer { alpha = chrome.value }) {
@@ -564,7 +560,11 @@ fun Workspace(
                                     }
                                 },
                             )
-                            .onGloballyPositioned { areaBounds = it.boundsInRoot() }
+                            .onGloballyPositioned {
+                                val bounds = it.boundsInRoot()
+                                areaBounds = bounds
+                                snackbarLift.px = (rootView.height - bounds.bottom).toInt().coerceAtLeast(0)
+                            }
                             .graphicsLayer {
                                 val p = overviewProgress.value
                                 val area = areaBounds
@@ -702,7 +702,7 @@ fun Workspace(
                             Column {
                                 UploadStrip(controller)
                                 val target = controller.focusedBlockId
-                                if (imeVisible && target != null && !controller.editing && !finding && !palette) {
+                                if (target != null && !controller.editing && !finding && !palette) {
                                     // Chat search and the message field both own their keyboard, not the shell.
                                     if (!app.chatShown(target, settings) || !controller.hasChatAgent(target)) KeyBar(controller)
                                 }
@@ -743,7 +743,7 @@ fun Workspace(
                 // It slides down from under the pane area's top edge, not over the bar above.
                 .clipToBounds(),
         )
-        PaneSpawnOverlay(spawn, spawnTarget, localArea, Modifier.zIndex(3f))
+        PaneSpawnOverlay(spawn, spawnTarget, latestArea, Modifier.zIndex(3f))
     }
 
     }
