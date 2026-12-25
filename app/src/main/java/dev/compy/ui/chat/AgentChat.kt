@@ -1,5 +1,11 @@
 package dev.compy.ui.chat
 
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import dev.compy.rex.ProgramStatus
+import dev.compy.rex.replyIdentity
 import kotlinx.coroutines.delay
 import dev.compy.rex.agent.chatMatches
 import dev.compy.rex.RexKey
@@ -51,6 +57,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.rememberSelectionState
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -61,6 +70,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
@@ -150,6 +163,7 @@ fun AgentChat(
     val status = statuses[blockId]
     val scheme = MaterialTheme.colorScheme
 
+    val composerFocus = remember(feed) { FocusRequester() }
     var viewing by remember(blockId) { mutableStateOf<ChatImage?>(null) }
     var gallery by rememberSaveable(blockId) { mutableStateOf(false) }
     var searching by rememberSaveable(blockId) { mutableStateOf(false) }
@@ -182,25 +196,28 @@ fun AgentChat(
                     onOpenImage = { viewing = it },
                     searching = searching,
                     onCloseSearch = { searching = false },
+                    onSearch = { searching = true },
+                    onGallery = { gallery = true },
+                    reading = controller.chatReading(blockId),
+                    onQuote = if (status?.isBlocked == true) null else { quote ->
+                        val draft = controller.app.drafts.field(controller.connection.config.id, blockId)
+                        draft.setTextAndPlaceCursorAtEnd(quotedReply(quote) + draft.text)
+                        composerFocus.requestFocus()
+                    },
                     modifier = Modifier.weight(1f),
                 ) {
                     if (state.canUpdateHost && !controller.chatUpdateDismissed) UpdateLine(controller, blockId)
                     when {
-                        status?.isBlocked == true -> AskingBar(status.message, onShowTerminal)
+                        status?.isBlocked == true -> AskingBar(controller, blockId, status, onShowTerminal)
                         // Escape interrupts the running agent.
                         status?.isWorking == true -> WorkingLine(status.message) { controller.sendKey(RexKey("escape"), blockId) }
                     }
-                    Composer(controller, blockId, feed)
+                    if (status?.isBlocked != true) Composer(controller, blockId, feed, composerFocus, state.entries)
                 }
             }
         }
     }
         if (live && gallery) ChatImageGallery(feed, onOpen = { viewing = it }, onClose = { gallery = false }, modifier = Modifier.fillMaxSize())
-        // Beside the chat and terminal toggle, which the pane puts in the top-right corner.
-        if (live && !gallery) GalleryButton({ gallery = true }, Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 48.dp))
-        if (live && !gallery && !searching) {
-            CornerButton(Icons.Rounded.Search, "Search this conversation", { searching = true }, Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 90.dp))
-        }
     }
     viewing?.let { image -> ChatImageViewer(feed, image) { viewing = null } }
 }
@@ -233,9 +250,22 @@ internal fun ChatBody(
     onCloseSearch: () -> Unit,
     modifier: Modifier = Modifier,
     topPadding: Dp = 52.dp,
+    onSearch: (() -> Unit)? = null,
+    onGallery: (() -> Unit)? = null,
+    reading: ChatReading? = null,
+    onQuote: ((String) -> Unit)? = null,
     footer: @Composable ColumnScope.() -> Unit,
 ) {
-    val list = rememberLazyListState()
+    var showAll by rememberSaveable(reading) { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    val rows = remember(entries, showAll) {
+        if (showAll) entries.asReversed().map { listOf(it) } else groupActivity(entries.asReversed())
+    }
+    // A tool visible during search or Show all can be inside a folded group on return.
+    val start = remember(reading) {
+        reading?.anchor?.let { key -> rows.indexOfFirst { row -> row.any { it.key == key } } } ?: -1
+    }
+    val list = rememberLazyListState(start.coerceAtLeast(0), if (start >= 0) reading?.offset ?: 0 else 0)
     val scope = rememberCoroutineScope()
     // Newest first, which is the order the list holds them in.
     val shown = entries.asReversed()
@@ -249,20 +279,69 @@ internal fun ChatBody(
     val matches = results.orEmpty()
     var at by remember(query) { mutableIntStateOf(0) }
     val current = matches.getOrNull(at.coerceIn(0, maxOf(0, matches.size - 1)))
+    // Keep search indices one-to-one with the transcript, even inside folded tool runs.
+    val visibleRows = remember(rows, finding) { if (finding) shown.map { listOf(it) } else rows }
     LaunchedEffect(current, query) { if (current != null) list.animateScrollToItem(current) }
-    val away by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 2 } }
+    val away by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0 } }
+    var seen by rememberSaveable(reading) { mutableStateOf(reading?.seen ?: entries.lastOrNull()?.key) }
+    val newest = entries.lastOrNull()?.key
+    LaunchedEffect(away, newest, searching) { if (!away && !searching) seen = newest }
+    val unread = remember(entries, seen) { unreadMessages(shown, seen) }
+    val firstUnread = remember(entries, seen, unread) {
+        if (unread == 0) null else shown.asSequence().takeWhile { it.key != seen }
+            .lastOrNull { it is ChatEntry.Assistant || it is ChatEntry.User }?.key
+    }
+    val latestSeen by rememberUpdatedState(seen)
+    DisposableEffect(reading, list) {
+        onDispose {
+            reading?.seen = latestSeen
+            reading?.anchor = list.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String
+            reading?.offset = list.firstVisibleItemScrollOffset
+        }
+    }
+    fun jumpPrompt(older: Boolean) {
+        val from = list.firstVisibleItemIndex
+        val range = if (older) from + 1 until rows.size else from - 1 downTo 0
+        val index = range.firstOrNull { rows.getOrNull(it)?.first() is ChatEntry.User } ?: return
+        scope.launch { list.animateScrollToItem(index) }
+    }
     Column(modifier) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            Conversation(shown, feed, hasOlder && !finding, loadingOlder, list, current?.let { shown.getOrNull(it)?.key }, topPadding, onOpenImage, Modifier.fillMaxSize())
+            Conversation(visibleRows, feed, hasOlder && !finding, loadingOlder, list,
+                current?.let { shown.getOrNull(it)?.key }, topPadding, onOpenImage, Modifier.fillMaxSize(),
+                onQuote = onQuote.takeUnless { searching }, query = query, follow = !away && !searching,
+                firstUnread = firstUnread.takeUnless { searching })
+            if (!searching && onSearch != null && onGallery != null) {
+                Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 48.dp)) {
+                    CornerButton(Icons.Rounded.MoreVert, "Conversation options", { menu = true })
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        @Composable fun option(label: String, icon: ImageVector, action: () -> Unit) {
+                            DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null) },
+                                onClick = { menu = false; action() })
+                        }
+                        option("Search conversation", Icons.Rounded.Search, onSearch)
+                        option("Conversation images", Icons.Rounded.PhotoLibrary, onGallery)
+                        option("Older prompt", Icons.Rounded.KeyboardArrowUp) { jumpPrompt(true) }
+                        option("Newer prompt", Icons.Rounded.KeyboardArrowDown) { jumpPrompt(false) }
+                        option(if (showAll) "Group tool calls" else "Show all tool calls", Icons.Rounded.Build) { showAll = !showAll }
+                    }
+                }
+            }
             androidx.compose.animation.AnimatedVisibility(
                 away && !searching,
                 Modifier.align(Alignment.BottomEnd).padding(10.dp),
                 enter = fadeIn(motion(MOTION_SHORT)) + scaleIn(motion(MOTION_SHORT), initialScale = 0.7f),
                 exit = fadeOut(motion(MOTION_SHORT)) + scaleOut(motion(MOTION_SHORT), targetScale = 0.7f),
             ) {
-                RoundButton(Icons.Rounded.KeyboardArrowDown, "Go to the newest message", size = 40.dp) {
-                    scope.launch { list.animateScrollToItem(0) }
-                }
+                val jump = { scope.launch { list.animateScrollToItem(0) }; Unit }
+                if (unread > 0) {
+                    Surface(onClick = jump, shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.KeyboardArrowDown, "Go to the newest message", Modifier.size(18.dp))
+                            Text("$unread new", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                } else RoundButton(Icons.Rounded.KeyboardArrowDown, "Go to the newest message", size = 40.dp, onClick = jump)
             }
         }
         if (trimmed && (feed == null || finding)) {
@@ -381,9 +460,10 @@ internal fun SearchBar(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun Conversation(
-    entries: List<ChatEntry>,
+    rows: List<List<ChatEntry>>,
     feed: TranscriptFeed?,
     hasOlder: Boolean,
     loadingOlder: Boolean,
@@ -392,6 +472,10 @@ private fun Conversation(
     topPadding: Dp,
     onOpenImage: (ChatImage) -> Unit,
     modifier: Modifier,
+    onQuote: ((String) -> Unit)?,
+    query: String,
+    follow: Boolean,
+    firstUnread: String?,
 ) {
     // Near the top (the end of a reversed list): read further back.
     LaunchedEffect(list, hasOlder, feed) {
@@ -411,23 +495,26 @@ private fun Conversation(
             }
     }
     // Follow new messages while reading the newest ones, but not while reading back.
-    val newest = entries.firstOrNull()?.key
-    // Decided here, before the new rows are laid out. The list keeps its place by key when rows
-    // arrive, so afterwards its first visible index has moved past them, and three rows arriving
-    // at once used to stop the chat following for good.
-    val nearNewest by remember(list) { derivedStateOf { list.firstVisibleItemIndex <= 2 } }
-    val follow = nearNewest
+    val newest = rows.firstOrNull()?.first()?.key
     LaunchedEffect(newest) {
         if (newest != null && follow) list.animateScrollToItem(0)
     }
-    if (entries.isEmpty()) {
+    if (rows.isEmpty()) {
         Centered(modifier) {
             Text("Nothing said yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
     val scheme = MaterialTheme.colorScheme
-    SelectionContainer(modifier) {
+    val selection = rememberSelectionState()
+    SelectionContainer(selection, modifier.appendTextContextMenuComponents {
+        if (onQuote != null) item(key = "quote", label = "Quote and reply") {
+            val text = selection.selectedTexts.joinToString("\n") { it.text }
+            close()
+            selection.clear()
+            if (text.isNotBlank()) onQuote(text)
+        }
+    }) {
         LazyColumn(
             state = list,
             reverseLayout = true,
@@ -436,10 +523,11 @@ private fun Conversation(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            items(entries, key = { it.key }) { entry ->
+            items(rows, key = { it.last().key }) { group ->
+                val entry = group.first()
                 // The match a search is on has a line around it.
                 val found = entry.key == current
-                Box(
+                Column(
                     // A new message slides the others up and fades in, rather than popping in.
                     Modifier.animateItem(
                         fadeInSpec = Motion.enter(Motion.SHORT),
@@ -450,7 +538,14 @@ private fun Conversation(
                     } else {
                         Modifier
                     },
-                ) { Entry(feed, entry, onOpenImage) }
+                ) {
+                    if (entry.key == firstUnread) DisableSelection {
+                        Text("New messages", Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            style = MaterialTheme.typography.labelMedium, color = scheme.primary, textAlign = TextAlign.Center)
+                    }
+                    if (group.size > 1) ActivityGroup(group) { Entry(feed, it, onOpenImage) }
+                    else Entry(feed, entry, onOpenImage, onQuote, if (found) query else "")
+                }
             }
             if (loadingOlder) {
                 item(key = "older") { Centered { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) } }
@@ -502,7 +597,8 @@ internal fun CopyButton(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun Entry(feed: TranscriptFeed?, entry: ChatEntry, onOpenImage: (ChatImage) -> Unit) {
+private fun Entry(feed: TranscriptFeed?, entry: ChatEntry, onOpenImage: (ChatImage) -> Unit,
+                  onQuote: ((String) -> Unit)? = null, highlight: String = "") {
     val scheme = MaterialTheme.colorScheme
     when (entry) {
         is ChatEntry.User -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -513,7 +609,7 @@ private fun Entry(feed: TranscriptFeed?, entry: ChatEntry, onOpenImage: (ChatIma
             ) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (entry.text.isNotEmpty()) {
-                        Text(entry.text, style = MaterialTheme.typography.bodyMedium, color = scheme.onPrimaryContainer)
+                        Text(highlightMatch(AnnotatedString(entry.text), highlight), style = MaterialTheme.typography.bodyMedium, color = scheme.onPrimaryContainer)
                     }
                     if (entry.images.isNotEmpty()) {
                         if (feed != null) ChatImageRow(feed, entry.images, onOpenImage) else PicturesNote(entry.images.size)
@@ -522,9 +618,16 @@ private fun Entry(feed: TranscriptFeed?, entry: ChatEntry, onOpenImage: (ChatIma
             }
         }
         is ChatEntry.Assistant -> Column {
-            MarkdownText(entry.text, scheme.onSurface, Modifier.fillMaxWidth().padding(end = 8.dp))
+            MarkdownText(entry.text, scheme.onSurface, Modifier.fillMaxWidth().padding(end = 8.dp), highlight)
             // Not part of what a finger selects, or it would be picked up with the message's text.
-            DisableSelection { CopyButton(entry.text, Modifier.padding(top = 2.dp)) }
+            DisableSelection {
+                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CopyButton(entry.text)
+                    if (onQuote != null) RoundButton(Icons.AutoMirrored.Rounded.Reply, "Quote and reply", size = 36.dp, filled = false) {
+                        onQuote(entry.text)
+                    }
+                }
+            }
         }
         is ChatEntry.Thinking -> Expandable(Icons.Rounded.Psychology, "Thinking", null, entry.text, mono = false)
         is ChatEntry.Tool -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -548,7 +651,7 @@ private fun Entry(feed: TranscriptFeed?, entry: ChatEntry, onOpenImage: (ChatIma
 @Composable
 private fun ToolRow(tool: ChatEntry.Tool) {
     val detail = buildString {
-        tool.input?.let { append(it) }
+        (tool.input ?: tool.summary.takeIf { it != toolLabel(tool) })?.let { append(it) }
         tool.result?.output?.takeIf { it.isNotBlank() }?.let {
             if (isNotEmpty()) append("\n\n")
             append(it)
@@ -559,7 +662,7 @@ private fun ToolRow(tool: ChatEntry.Tool) {
         false -> Icons.Rounded.Close
         null -> null
     }
-    Expandable(Icons.Rounded.Build, tool.name, tool.summary, detail, mono = true, mark = mark, failed = tool.result?.ok == false)
+    Expandable(Icons.Rounded.Build, tool.name, toolLabel(tool), detail, mono = true, mark = mark, failed = tool.result?.ok == false)
 }
 
 /** A one-line row that opens to show more, for tool calls and thinking. */
@@ -620,7 +723,7 @@ private fun Expandable(
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun Composer(controller: WorkspaceController, blockId: String, feed: TranscriptFeed) {
+private fun Composer(controller: WorkspaceController, blockId: String, feed: TranscriptFeed, focus: FocusRequester, entries: List<ChatEntry>) {
     val drafts = controller.app.drafts
     androidx.compose.runtime.DisposableEffect(controller, blockId) {
         onDispose { if (controller.chatInput == blockId) controller.chatInput = null }
@@ -636,6 +739,11 @@ private fun Composer(controller: WorkspaceController, blockId: String, feed: Tra
     val attached = tray?.items?.isNotEmpty() == true
     val target = InsertTarget(blockId, toMessage = true)
     Column(Modifier.fillMaxWidth()) {
+        val prefix = if (text.text.startsWith('/')) text.text.toString() else ""
+        val commands = remember(entries, prefix) { recentCommands(entries, prefix) }
+        if (commands.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
+            for (name in commands) TextButton(onClick = { text.setTextAndPlaceCursorAtEnd("$name ") }) { Text(name) }
+        }
         tray?.let { AttachmentRow(it, inserter, Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp)) }
         Row(
             Modifier.fillMaxWidth().padding(8.dp),
@@ -646,6 +754,7 @@ private fun Composer(controller: WorkspaceController, blockId: String, feed: Tra
             TextField(
                 state = text,
                 modifier = Modifier
+                    .focusRequester(focus)
                     .onFocusChanged {
                         if (it.isFocused) controller.chatInput = blockId
                         else if (controller.chatInput == blockId) controller.chatInput = null
@@ -697,7 +806,13 @@ private fun Composer(controller: WorkspaceController, blockId: String, feed: Tra
 
 /** The agent is waiting on a choice it shows in the terminal, such as a permission prompt. */
 @Composable
-private fun AskingBar(message: String?, onShowTerminal: () -> Unit) {
+private fun AskingBar(controller: WorkspaceController, blockId: String, status: ProgramStatus, onShowTerminal: () -> Unit) {
+    val message = status.message
+    val report = remember(status) { if (status.kind == "question" && !message.isNullOrBlank()) status.replyIdentity() else null }
+    var answering by remember(blockId, report) { mutableStateOf(false) }
+    if (answering && report != null && message != null) {
+        ChatQuestion(controller, blockId, report, message) { answering = false }
+    }
     val scheme = MaterialTheme.colorScheme
     Surface(color = scheme.tertiaryContainer, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -709,7 +824,8 @@ private fun AskingBar(message: String?, onShowTerminal: () -> Unit) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            TextButton(onClick = onShowTerminal) { Text("Answer in terminal") }
+            if (report != null) TextButton(onClick = { answering = true }) { Text("Answer") }
+            TextButton(onClick = onShowTerminal) { Text(if (report == null) "Answer in terminal" else "Terminal") }
         }
     }
 }

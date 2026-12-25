@@ -180,6 +180,8 @@ data class ProgramStatus(
     val task: String? = null,
     /** When this state began, on the phone's clock since it started, or 0 before that is known. */
     val since: Long = 0,
+    /** A paste targets the whole pane, not an individual status record. */
+    val ambiguousReply: Boolean = false,
 ) {
     val isBlocked get() = state == "blocked"
     val isWorking get() = state == "working"

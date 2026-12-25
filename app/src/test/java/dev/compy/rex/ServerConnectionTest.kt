@@ -35,6 +35,18 @@ class ServerConnectionTest {
         assertTrue(queued.isNotEmpty())
     }
 
+    @Test fun competingReportsCannotReceiveAnInlineReply() {
+        fun record(kind: String) = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"state":"blocked","kind":"$kind","updated_at":"2026-11-05T11:59:00Z"}"""
+        )
+        val question = record("question")
+        assertTrue(paneStatus(listOf(question))?.replyIdentity() != null)
+        val reports = listOf(question, record("permission"))
+        assertEquals("question", paneStatus(reports)?.kind)
+        assertEquals(null, paneStatus(reports)?.replyIdentity())
+        assertEquals(null, paneStatus(reports.reversed())?.replyIdentity())
+    }
+
     @Test fun repliesRequireTheSameTimestampedQuestionEvenAfterProcessRestart() {
         val original = ProgramStatus("blocked", "question", "agent", "Ready?", updatedAt = "2026-11-05T11:59:00Z")
         val report = requireNotNull(original.replyIdentity())

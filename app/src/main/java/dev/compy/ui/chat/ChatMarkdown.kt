@@ -259,19 +259,52 @@ internal fun inlineMarkdown(
     }
 }
 
+/** Style existing diff lines only; never infer a patch from tool output. */
+internal fun diffLines(text: String, added: Color, removed: Color): AnnotatedString = buildAnnotatedString {
+    append(text)
+    var start = 0
+    for (line in text.splitToSequence('\n')) {
+        val color = when {
+            line.startsWith("+++ ") || line.startsWith("--- ") -> null
+            line.startsWith('+') -> added
+            line.startsWith('-') -> removed
+            else -> null
+        }
+        if (color != null) addStyle(SpanStyle(background = color), start, start + line.length)
+        start += line.length + 1
+    }
+}
+
 @Composable
-internal fun MarkdownText(source: String, color: Color, modifier: Modifier = Modifier) {
+internal fun highlightMatch(text: AnnotatedString, query: String): AnnotatedString {
+    val wanted = query.trim()
+    if (wanted.isEmpty()) return text
+    val scheme = MaterialTheme.colorScheme
+    val mark = SpanStyle(background = scheme.tertiaryContainer, color = scheme.onTertiaryContainer)
+    return buildAnnotatedString {
+        append(text)
+        var at = text.text.indexOf(wanted, ignoreCase = true)
+        while (at >= 0) {
+            addStyle(mark, at, at + wanted.length)
+            at = text.text.indexOf(wanted, at + wanted.length, ignoreCase = true)
+        }
+    }
+}
+
+@Composable
+internal fun MarkdownText(source: String, color: Color, modifier: Modifier = Modifier, highlight: String = "") {
     val blocks = remember(source) { markdownBlocks(source) }
     val scheme = MaterialTheme.colorScheme
     val codeBg = scheme.surfaceContainerHighest
     val body = MaterialTheme.typography.bodyMedium
+    @Composable fun formatted(text: String) = highlightMatch(inlineMarkdown(text, codeBg, scheme.primary), highlight)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         blocks.forEach { block ->
             when (block) {
                 MdBlock.Rule -> HorizontalDivider()
-                is MdBlock.Paragraph -> Text(inlineMarkdown(block.text, codeBg, scheme.primary), style = body, color = color)
+                is MdBlock.Paragraph -> Text(formatted(block.text), style = body, color = color)
                 is MdBlock.Heading -> Text(
-                    inlineMarkdown(block.text, codeBg, scheme.primary),
+                    formatted(block.text),
                     style = if (block.level <= 2) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = color,
@@ -279,12 +312,15 @@ internal fun MarkdownText(source: String, color: Color, modifier: Modifier = Mod
                 is MdBlock.Item -> Row(Modifier.padding(start = (block.depth * 14).dp)) {
                     val marker = block.checked?.let { if (it) "☑" else "☐" } ?: block.marker
                     Text(marker, Modifier.width(if (marker == "•") 14.dp else 22.dp), style = body, color = scheme.onSurfaceVariant)
-                    Text(inlineMarkdown(block.text, codeBg, scheme.primary), style = body, color = color)
+                    Text(formatted(block.text), style = body, color = color)
                 }
                 is MdBlock.Code, is MdBlock.Table -> Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(codeBg)) {
                     val text = if (block is MdBlock.Code) block.text else (block as MdBlock.Table).aligned()
+                    val styled = if (block is MdBlock.Code && block.language.lowercase() in listOf("diff", "patch")) {
+                        diffLines(text, scheme.primary.copy(alpha = 0.16f), scheme.error.copy(alpha = 0.16f))
+                    } else AnnotatedString(text)
                     Text(
-                        text,
+                        highlightMatch(styled, highlight),
                         Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
@@ -300,7 +336,7 @@ internal fun MarkdownText(source: String, color: Color, modifier: Modifier = Mod
                     }
                 }
                 is MdBlock.Quote -> Text(
-                    inlineMarkdown(block.text, codeBg, scheme.primary),
+                    formatted(block.text),
                     Modifier.padding(start = 10.dp),
                     style = body,
                     fontStyle = FontStyle.Italic,

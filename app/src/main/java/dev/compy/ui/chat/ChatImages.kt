@@ -30,7 +30,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -289,16 +288,5 @@ internal fun ChatImageGallery(feed: TranscriptFeed, onOpen: (ChatImage) -> Unit,
 private fun GalleryNote(text: String) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-    }
-}
-
-/** The button that opens the gallery, beside the chat and terminal toggle. */
-@Composable
-internal fun GalleryButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(onClick = onClick, shape = CircleShape, color = scheme.secondaryContainer.copy(alpha = 0.92f), modifier = modifier.size(36.dp)) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.PhotoLibrary, "Images in this conversation", Modifier.size(18.dp), tint = scheme.onSecondaryContainer)
-        }
     }
 }

@@ -194,6 +194,8 @@ class WorkspaceController(
     var portsShown by mutableStateOf(false)
 
     private val feeds = HashMap<String, TranscriptFeed>()
+    private val reading = HashMap<String, dev.compy.ui.chat.ChatReading>()
+    internal fun chatReading(blockId: String) = reading.getOrPut(blockId) { dev.compy.ui.chat.ChatReading() }
 
     /** The conversation of the agent in a pane, kept while the session is open so switching back is instant. */
     fun feed(blockId: String): TranscriptFeed = feeds.getOrPut(blockId) { TranscriptFeed(connection, sessionId, blockId) }
@@ -201,6 +203,7 @@ class WorkspaceController(
     /** Forgets the conversations of panes that have closed. Each holds its entries and up to 16 MB of images. */
     fun keepFeeds(open: Set<String>) {
         feeds.keys.retainAll(open)
+        reading.keys.retainAll(open)
     }
 
     /** Modifiers latched on the key bar, as RexKey bit flags. */

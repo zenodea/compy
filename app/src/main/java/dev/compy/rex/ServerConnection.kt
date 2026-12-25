@@ -45,9 +45,13 @@ import dev.compy.rex.files.listDir
 import dev.compy.rex.stream.TerminalColors
 import dev.compy.rex.stream.TerminalSession
 
+/** Retain the most urgent status for display, but don't type into a pane with competing reports. */
+internal fun paneStatus(records: List<JsonElement>): ProgramStatus? =
+    mostUrgent(records.mapNotNull(::parseStatusRecord))?.copy(ambiguousReply = records.size != 1)
+
 /** Only a timestamped question can be answered inline. Never persist the question text itself. */
 internal fun ProgramStatus.replyIdentity(): String? {
-    if (!isBlocked || updatedAt == null || runCatching { Instant.parse(updatedAt) }.isFailure) return null
+    if (!isBlocked || ambiguousReply || updatedAt == null || runCatching { Instant.parse(updatedAt) }.isFailure) return null
     // since is a phone-local clock and changes when Android restarts the process.
     val fields = listOf(state, updatedAt, app, kind, message, task, progress?.toString())
     return JsonArray(fields.map { JsonPrimitive(it) }).toString().encodeUtf8().sha256().hex()
@@ -619,7 +623,7 @@ class ServerConnection(
 
     private suspend fun RexControl.programStatus(sessionId: String, blockId: String): ProgramStatus? {
         val result = call("com.superlogical.terminal.program_status", ids(sessionId, blockId)).obj()
-        return mostUrgent(result?.get("records").arr().orEmpty().mapNotNull(::parseStatusRecord))
+        return paneStatus(result?.get("records").arr().orEmpty())
     }
 
     /**

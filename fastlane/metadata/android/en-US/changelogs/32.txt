@@ -1,0 +1,1 @@
+Chat groups completed tool calls and keeps failures and images visible. Quote a reply or selected text, jump between prompts, and see new messages while reading back. Search highlights matching text, and diff blocks mark changed lines. Type / to reuse recent commands. Answer supported text questions in chat; permission prompts still open in the terminal.
