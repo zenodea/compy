@@ -54,7 +54,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,8 +61,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextRange
@@ -153,10 +150,6 @@ fun PromptSheet(prompt: ClientPrompt, host: String, onAnswer: (PromptAnswer) -> 
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val focus = remember { FocusRequester() }
-            // A question to type an answer to opens ready to type. A list opens whole, without
-            // the keyboard over half of it.
-            LaunchedEffect(prompt) { if (!picking) focus.requestFocus() }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -180,7 +173,7 @@ fun PromptSheet(prompt: ClientPrompt, host: String, onAnswer: (PromptAnswer) -> 
                         cursorBrush = SolidColor(scheme.primary),
                         keyboardOptions = KeyboardOptions(imeAction = if (picking) ImeAction.Go else ImeAction.Done),
                         keyboardActions = KeyboardActions(onGo = { go() }, onDone = { go() }),
-                        modifier = Modifier.fillMaxWidth().padding(end = 8.dp).focusRequester(focus),
+                        modifier = Modifier.fillMaxWidth().padding(end = 8.dp),
                     )
                 }
                 AnimatedVisibility(

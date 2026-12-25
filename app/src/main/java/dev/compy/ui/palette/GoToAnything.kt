@@ -44,8 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,8 +112,6 @@ fun GoToAnything(app: AppState, onFolder: ((String) -> Unit)? = null, onClose: (
     val list = rememberLazyListState()
     // The best match stays in sight at the top as the search narrows.
     LaunchedEffect(query) { list.scrollToItem(0) }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
     val haptics = LocalHaptics.current
     val scheme = MaterialTheme.colorScheme
     fun pick(place: Place) {
@@ -153,7 +149,7 @@ fun GoToAnything(app: AppState, onFolder: ((String) -> Unit)? = null, onClose: (
                         cursorBrush = SolidColor(scheme.primary),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                         keyboardActions = KeyboardActions(onGo = { shown.firstOrNull()?.let(::pick) }),
-                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 if (query.isNotEmpty()) {

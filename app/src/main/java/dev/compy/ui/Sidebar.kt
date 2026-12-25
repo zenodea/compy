@@ -675,8 +675,6 @@ private fun NewSessionDialog(
     }
     var starting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
     fun start() {
         val connection = servers.firstOrNull { it.config.id == serverId } ?: return
         if (starting) return
@@ -704,7 +702,7 @@ private fun NewSessionDialog(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { start() }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 if (servers.size > 1) {
                     Text("On", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)

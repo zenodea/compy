@@ -228,12 +228,9 @@ fun CommandPalette(
         all.filter { c -> listOfNotNull(c.title, c.subtitle, c.keys, c.searchText).any { it.contains(query.trim(), ignoreCase = true) } }
     }
     val scheme = MaterialTheme.colorScheme
-    // Like Go to Anything: the field is ready to type into as the sheet opens, the best match is
-    // always the top row and Enter runs it.
+    // Leave the whole list visible until the user taps search. Enter runs the top match.
     val list = rememberLazyListState()
     LaunchedEffect(query) { list.scrollToItem(0) }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -261,7 +258,7 @@ fun CommandPalette(
                         cursorBrush = SolidColor(scheme.primary),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
                         keyboardActions = KeyboardActions(onGo = { shown.firstOrNull()?.run?.invoke() }),
-                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 if (query.isNotEmpty()) {

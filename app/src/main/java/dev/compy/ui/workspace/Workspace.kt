@@ -84,6 +84,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -347,7 +348,7 @@ fun Workspace(
     // Back at a terminal, from another pane, the overview, a sheet or another app, the keyboard
     // comes back for whoever asked to keep it open. It waits for the screen to settle first.
     val keyboardBack = settings.keepKeyboardOpen && foreground && state == ConnectionState.Connected && overviewClosed &&
-        !palette && !controller.editing && !finding && !showDetached && controller.quickLook == null
+        !palette && !goTo && !controller.editing && !finding && !showDetached && controller.quickLook == null
     LaunchedEffect(keyboardBack, controller.focusedBlockId) {
         if (!keyboardBack) return@LaunchedEffect
         delay(250)
@@ -864,11 +865,12 @@ private fun CompactTopBar(
     ) {
         RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Sessions", filled = false, onClick = onBack)
         if (window != null) WindowTile(window, statuses, programs, attention, size = 24.dp, unread = controller.keyFor(window.id) in controller.app.unreadWindows)
-        // The title is where to go somewhere else: a tap opens Go to Anything.
+        // Only the title is tappable. Leave a drag start for new panes even with a long title.
         Column(
             Modifier
-                .padding(start = 4.dp)
                 .weight(1f)
+                .padding(start = 4.dp, end = 36.dp)
+                .wrapContentWidth(Alignment.Start)
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(onClickLabel = "Go to anything", onClick = onGoTo)
                 .padding(horizontal = 6.dp, vertical = 4.dp),
