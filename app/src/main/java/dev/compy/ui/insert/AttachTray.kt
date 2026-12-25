@@ -274,7 +274,7 @@ internal suspend fun sendComposedMessage(
         // Keep the same connection and pane reservation from the first file through Enter.
         connection.sendMessage(controller.sessionId, blockId, text, enter) {
             // Attaching to the session can suspend. Never send a different set of files or a bare Enter.
-            if (tray?.items.orEmpty() != attachments) {
+            if (tray?.items?.toList().orEmpty() != attachments) {
                 throw RexError("attachments_changed", "Attachments changed. Check your message and send again.", 0)
             }
             if (tray != null && attachments.isNotEmpty()) {
