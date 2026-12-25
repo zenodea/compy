@@ -1,0 +1,1 @@
+Chat activity expands downward with smoother animations. Thinking and tool calls now fold together, with failures marked on the group. Preview a quoted reply above the composer and cancel it without losing your draft. Messages fade at the edges as you scroll.
