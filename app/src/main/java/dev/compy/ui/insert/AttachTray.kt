@@ -269,9 +269,15 @@ internal suspend fun sendComposedMessage(
     val connection = controller.connection
     try {
         if (tray?.delivering == true) return false
+        val attachments = tray?.items?.toList().orEmpty()
+        if (text.isEmpty() && attachments.isEmpty()) return false
         // Keep the same connection and pane reservation from the first file through Enter.
         connection.sendMessage(controller.sessionId, blockId, text, enter) {
-            if (tray != null && tray.items.isNotEmpty()) {
+            // Attaching to the session can suspend. Never send a different set of files or a bare Enter.
+            if (tray?.items.orEmpty() != attachments) {
+                throw RexError("attachments_changed", "Attachments changed. Check your message and send again.", 0)
+            }
+            if (tray != null && attachments.isNotEmpty()) {
                 tray.deliver()
                 delay(PATHS_SETTLE_MS)
             }
