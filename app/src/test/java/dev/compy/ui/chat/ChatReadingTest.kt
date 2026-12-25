@@ -29,6 +29,15 @@ class ChatReadingTest {
         assertEquals(listOf("-old", "+new"), result.spanStyles.map { patch.substring(it.start, it.end) })
     }
 
+    @Test fun sentReplyOnlyFoldsTheLeadingQuote() {
+        val quote = "one\n\n> nested"
+        val body = "reply\n\nmore"
+        assertEquals(SentReply(quote, body), sentReply(quotedReply(quote) + body))
+        assertEquals(null, sentReply("plain\n\n> text"))
+        assertEquals(null, sentReply("> prompt\noutput\n\nmore"))
+        assertEquals(null, sentReply("> prompt"))
+    }
+
     @Test fun quoteKeepsParagraphsAndSeparatesExistingDraft() {
         assertEquals("> one\n> \n> two\n\nreply", quotedReply("one\n\ntwo") + "reply")
     }

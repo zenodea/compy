@@ -40,6 +40,44 @@ class ChatSendTest {
     }
 
     @Test
+    fun replyStaysSeparateUntilSendAndSurvivesRetry() = runBlocking {
+        drafts.setReply("host", "pane", "one\n\ntwo")
+        assertFalse(drafts.sendChat("host", "pane", attached = false) { error("sent just a quote") })
+        field.setTextAndPlaceCursorAtEnd("  reply  ")
+        assertFalse(drafts.sendChat("host", "pane", attached = false) { false })
+        assertEquals("one\n\ntwo", drafts.reply("host", "pane"))
+        assertEquals("  reply  ", field.text.toString())
+        assertTrue(drafts.sendChat("host", "pane", attached = false) { it == "> one\n> \n> two\n\nreply" })
+        assertEquals(null, drafts.reply("host", "pane"))
+        assertEquals("", field.text.toString())
+    }
+
+    @Test
+    fun acknowledgementDoesNotDropReselectedQuote() = runBlocking {
+        drafts.setReply("host", "pane", "same")
+        assertTrue(drafts.sendChat("host", "pane", attached = true) {
+            drafts.setReply("host", "pane", "same")
+            it == "> same\n\n"
+        })
+        assertEquals("same", drafts.reply("host", "pane"))
+    }
+
+    @Test
+    fun cancellingAndForgettingRepliesAreScoped() {
+        field.setTextAndPlaceCursorAtEnd("draft")
+        drafts.setReply("host", "pane", "first")
+        drafts.setReply("host", "second", "second")
+        drafts.setReply("other", "pane", "other")
+        drafts.setReply("host", "pane", null)
+        assertEquals("draft", field.text.toString())
+        assertEquals(null, drafts.reply("host", "pane"))
+        assertEquals("second", drafts.reply("host", "second"))
+        drafts.forgetServer("host")
+        assertEquals(null, drafts.reply("host", "second"))
+        assertEquals("other", drafts.reply("other", "pane"))
+    }
+
+    @Test
     fun aBlankChatCanOnlySendWithAttachments() = runBlocking {
         assertFalse(drafts.sendChat("host", "pane", attached = false) { error("empty send") })
         assertTrue(drafts.sendChat("host", "pane", attached = true) { it.isEmpty() })

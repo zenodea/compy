@@ -21,6 +21,20 @@ internal fun unreadMessages(newestFirst: List<ChatEntry>, seen: String?): Int {
 
 internal fun quotedReply(text: String): String = text.trim().lineSequence().joinToString("\n", postfix = "\n\n") { "> $it" }
 
+internal data class SentReply(val quote: String, val body: String)
+
+/** Only fold a leading Markdown quote; leave inline quotes and shell prompts alone. */
+internal fun sentReply(text: String): SentReply? {
+    if (!text.startsWith("> ")) return null
+    val split = text.indexOf("\n\n")
+    if (split < 0) return null
+    val lines = text.substring(0, split).lines()
+    if (lines.any { !it.startsWith("> ") }) return null
+    val quote = lines.joinToString("\n") { it.drop(2) }
+    if (quote.isBlank()) return null
+    return SentReply(quote, text.substring(split + 2))
+}
+
 private val command = Regex("/[a-zA-Z][a-zA-Z0-9_:-]*")
 
 /** Suggest names only, never replay old arguments or assume another agent's commands exist. */
