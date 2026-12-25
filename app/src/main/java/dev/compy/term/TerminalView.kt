@@ -48,6 +48,12 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
+/** Center the selected rows in the visible part of the grid. For a tall match show its start. */
+internal fun matchLift(start: Int, end: Int, rowHeight: Float, room: Float, overflow: Float): Float {
+    val spare = room - (end - start + 1) * rowHeight
+    return (start * rowHeight - max(0f, spare / 2)).coerceIn(0f, overflow)
+}
+
 /**
  * Draws a terminal and turns touch, keyboard and input-method events into terminal input. It
  * holds no connection of its own; [Host] sends everything to the server.
@@ -88,8 +94,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         set(value) {
             val was = field
             field = value
-            isFocusable = value
-            isFocusableInTouchMode = value
+            if (!value) paneFocused = false
             // Sizes aren't reported while this is off, so one that changed meanwhile was missed.
             if (value && !was) reportGrid()
         }
@@ -105,8 +110,10 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     // How far the grid is moved up while it is taller than the view, and how far it could be.
     private var lift = 0f
     private var liftRoom = 0f
-    /** Where the person dragged it to, until they type again. Null follows the cursor. */
+    /** Where the person dragged it to, until they type or jump again. */
     private var userLift: Float? = null
+    private var followMatch = false
+    private var aboveLatest = false
 
     /**
      * Whether the terminal follows this view's size. Null leaves it to [interactive], which is
@@ -127,14 +134,20 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
      */
     var readOnly = false
 
-    /** Whether this pane receives typing, which decides how its cursor looks. */
+    /** Only the active pane can own Android input focus. Moving it doesn't request the IME. */
     var paneFocused = false
         set(value) {
-            if (field != value) {
-                field = value
-                invalidate()
+            if (field == value) return
+            field = value
+            isFocusable = value
+            isFocusableInTouchMode = value
+            if (value && (!isAttachedToWindow || !requestFocus())) {
+                // AndroidView can supply the active pane before its first layout.
+                post { if (isAttachedToWindow && paneFocused) requestFocus() }
             }
+            invalidate()
         }
+    private val canType get() = paneFocused && interactive && !readOnly
 
     private var session: TerminalSource? = null
     private var boundTerminal: GhosttyTerminal? = null
@@ -320,6 +333,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         interactive = true
         // A picture from the keyboard goes to the pane's machine as a file, and its path is typed.
         setOnReceiveContentListener(arrayOf("image/*")) { _, payload ->
+            if (!canType || !isFocused) return@setOnReceiveContentListener payload
             val clip = payload.clip
             val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
             if (uris.isNotEmpty() && host?.insertContent(uris, payload) == true) null else payload
@@ -442,18 +456,14 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
      * shorter and waiting to be fitted, when lines from history are about to fill the room above
      * it, so nothing jumps when the server's answer arrives.
      */
-    private fun gridShift(cols: Int, rows: Int, s: Float, defaultFg: Int, defaultBg: Int): Float {
+    private fun gridShift(cols: Int, rows: Int, s: Float, defaultFg: Int, defaultBg: Int, hasMatch: Boolean): Float {
+        aboveLatest = false
         val room = height - padding - padTop
         val over = rows * cellH * s - room
         val cursorY = meta[GhosttyTerminal.META_CURSOR_Y]
         val cursorShown = meta[GhosttyTerminal.META_CURSOR_VISIBLE] != 0 && cursorY in 0 until rows
         if (over > 0.5f) {
             liftRoom = over
-            val dragged = userLift
-            if (dragged != null) {
-                lift = dragged.coerceIn(0f, max(0f, over - panY))
-                return lift
-            }
             // The last row a program drew on, which for an agent is the line under its input.
             var last = rows - 1
             while (last > 0 && rowHash(last, cols, defaultFg, defaultBg) == 0L) last--
@@ -461,8 +471,16 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             var up = ((last + 1) * cellH * s - room).coerceIn(0f, over)
             // The cursor wins when it and that last row can't both be seen.
             if (cursorShown && cursorY * cellH * s < up) up = cursorY * cellH * s
+            // Search scrolls the full grid, not the smaller part above the keyboard. The selected
+            // match is first in the native highlights. Keep tracking it while the keyboard moves.
+            val target = userLift ?: when {
+                followMatch && hasMatch -> matchLift(highlights[1], highlights[3], cellH * s, room, over)
+                rowsUp() > 0 -> 0f // A jump to a prompt puts it at the top of the grid.
+                else -> up
+            }
             // A zoomed view pans as well, and the two together stop at the grid's last row.
-            lift = up.coerceAtMost(max(0f, over - panY))
+            lift = target.coerceAtMost(max(0f, over - panY))
+            aboveLatest = userLift != null && lift + panY < up - 0.5f
             return lift
         }
         lift = 0f
@@ -578,12 +596,6 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         // With nothing above the screen there is nothing to show part of.
         if (meta[GhosttyTerminal.META_ABOVE] == 0) scrollFrac = 0f
         val rowsUp = rowsUp()
-        val up = rowsUp > 0 && !appOwnsScroll
-        if (up != scrolledUp) {
-            scrolledUp = up
-            // Not from inside a draw, where the screen it changes is already being built.
-            post { onScrolledUp?.invoke(up) }
-        }
         if (rowsUp == 0 && scrollFrac > 0f && !touching && scroller.isFinished) {
             // Back at the newest line: let the last part of a row slide away, so the screen's
             // bottom row and the cursor are whole again.
@@ -596,8 +608,15 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         val s = scale(cols, rows)
         drawScale = s
         originX = padding - panX
-        val shift = gridShift(cols, rows, s, defaultFg, defaultBg)
+        val matches = if (searchActive) terminal.searchHighlights(highlights) else 0
+        val shift = gridShift(cols, rows, s, defaultFg, defaultBg, matches > 0 && highlights[4] != 0)
         originY = padTop - panY - shift
+        val up = (rowsUp > 0 || aboveLatest) && !appOwnsScroll
+        if (up != scrolledUp) {
+            scrolledUp = up
+            // Not from inside a draw, where the screen it changes is already being built.
+            post { onScrolledUp?.invoke(up) }
+        }
         // A grid moved down leaves room above it, which the lines just above the screen fill:
         // the same lines the fitted terminal is about to show there.
         val gapRows = if (shift < 0f) ceil(-shift / (cellH * s)).toInt() else 0
@@ -626,7 +645,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         canvas.translate(0f, scrollFrac)
         drawLinks(canvas, defaultFg)
         drawFlash(canvas, defaultFg)
-        if (searchActive) drawSearchHighlights(canvas, terminal, cols)
+        if (matches > 0) drawSearchHighlights(canvas, matches, cols)
         drawCursor(canvas, cols, rows, defaultFg, defaultBg)
         drawHandles(canvas, s)
         canvas.restore()
@@ -1145,8 +1164,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         }
     }
 
-    private fun drawSearchHighlights(canvas: Canvas, terminal: GhosttyTerminal, cols: Int) {
-        val count = terminal.searchHighlights(highlights)
+    private fun drawSearchHighlights(canvas: Canvas, count: Int, cols: Int) {
         for (i in 0 until count) {
             val at = i * 5
             val selected = highlights[at + 4] != 0
@@ -1160,7 +1178,6 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         }
     }
 
-    /** Starts or changes a search, jumping to the newest match. Returns how many there are. */
     // Copy mode: selecting with the keyboard, over a copy of the terminal that holds still.
 
     private var copy: CopySession? = null
@@ -1361,12 +1378,12 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         canvas.drawText(shown, rect.left + padX, top + h / 2 - (chipPaint.ascent() + chipPaint.descent()) / 2, chipPaint)
     }
 
+    /** Starts or changes a search, jumping to the newest match. Returns how many there are. */
     fun search(query: String): Int {
         val terminal = session?.terminal ?: return 0
         val total = terminal.search(query)
         searchActive = true
-        if (total > 0) terminal.searchStep(older = true)
-        scrollFrac = 0f
+        if (total > 0) searchStep(older = true) else followMatch = false
         invalidate()
         return total
     }
@@ -1374,7 +1391,10 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     /** Moves between matches. Returns the match's index, counted from the newest, or -1. */
     fun searchStep(older: Boolean): Int {
         val index = session?.terminal?.searchStep(older) ?: -1
-        scrollFrac = 0f
+        if (index >= 0) {
+            resetScroll()
+            followMatch = true
+        }
         invalidate()
         return index
     }
@@ -1389,7 +1409,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     /** Scrolls to an earlier or later prompt, which needs shell integration. */
     fun jumpPrompt(delta: Int) {
         session?.terminal?.scrollPrompt(delta)
-        scrollFrac = 0f
+        resetScroll()
         scrollbarVisibleUntil = SystemClock.uptimeMillis() + 800
         invalidate()
     }
@@ -1403,7 +1423,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         val terminal = session?.terminal ?: return
         val page = max(1, meta[GhosttyTerminal.META_ROWS] - 1)
         terminal.scroll(if (up) -page else page)
-        scrollFrac = 0f
+        resetScroll()
         scrollbarVisibleUntil = SystemClock.uptimeMillis() + 800
         invalidate()
     }
@@ -1850,16 +1870,17 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             terminal.scroll(delta)
             // The next frame brings the real position; until then this keeps the marker under the finger.
             meta[GhosttyTerminal.META_SCROLL_OFFSET] = target
-            scrollFrac = 0f
+            resetScroll()
         }
         invalidate()
     }
 
     // Input method.
 
-    override fun onCheckIsTextEditor() = interactive && !readOnly
+    override fun onCheckIsTextEditor() = canType
 
-    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        if (!canType) return null
         // Visible-password mode keeps keyboards from autocorrecting and composing what's typed.
         outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -1871,8 +1892,9 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     }
 
     fun showKeyboard() {
-        if (!interactive || readOnly) return
-        requestFocus()
+        // The copy bar can request a search in a pane that hasn't been focused yet.
+        if (!paneFocused && interactive && copy != null) host?.onTapped()
+        if (!canType || !requestFocus()) return
         val imm = context.getSystemService(InputMethodManager::class.java)
         imm.restartInput(this)
         imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
@@ -1886,11 +1908,13 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         private var composing = ""
 
         override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
+            if (!canType || !isFocused) return false
             replaceComposing(text.toString(), final = true)
             return true
         }
 
         override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
+            if (!canType || !isFocused) return false
             replaceComposing(text.toString(), final = false)
             return true
         }
@@ -1910,6 +1934,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            if (!canType || !isFocused) return false
             repeat(beforeLength) { sendPlainKey(RexKey.BACKSPACE) }
             repeat(afterLength) { sendPlainKey(RexKey("delete")) }
             return true
@@ -1919,6 +1944,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             deleteSurroundingText(beforeLength, afterLength)
 
         override fun sendKeyEvent(event: KeyEvent): Boolean {
+            if (!canType || !isFocused) return false
             when (event.action) {
                 KeyEvent.ACTION_DOWN -> this@TerminalView.onKeyDown(event.keyCode, event)
                 KeyEvent.ACTION_UP -> this@TerminalView.onKeyUp(event.keyCode, event)
@@ -1927,17 +1953,23 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         }
     }
 
-    /** Back to the newest line, which is where typing happens. */
-    private fun toBottom() {
+    /** A jump replaces both the engine scroll and any drag within the keyboard-clipped grid. */
+    private fun resetScroll() {
         scroller.forceFinished(true)
         scrollFrac = 0f
+        panY = 0f
+        userLift = null
+        followMatch = false
+    }
+
+    /** Back to the newest line, which is where typing happens. */
+    private fun toBottom() {
+        resetScroll()
         session?.terminal?.scrollToBottom()
     }
 
     /** Call when something was typed: shows the newest line and the cursor, whatever its blink was doing. */
     private fun typing() {
-        // Back to following the cursor, wherever the grid was dragged to.
-        userLift = null
         toBottom()
         blinkFrom = SystemClock.uptimeMillis()
     }
@@ -1959,7 +1991,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val h = host ?: return super.onKeyDown(keyCode, event)
-        if (!interactive || readOnly) return super.onKeyDown(keyCode, event)
+        if (!canType) return super.onKeyDown(keyCode, event)
         val key = KeyMapper.fromEvent(event, 0, if (event.repeatCount > 0) "repeat" else "press")
             ?: return super.onKeyDown(keyCode, event)
         if (copy != null) {
@@ -1979,7 +2011,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         val h = host ?: return super.onKeyUp(keyCode, event)
-        if (!interactive || readOnly) return super.onKeyUp(keyCode, event)
+        if (!canType) return super.onKeyUp(keyCode, event)
         val key = KeyMapper.fromEvent(event, 0, "release") ?: return super.onKeyUp(keyCode, event)
         if (copy != null) return true
         h.sendKey(key)
@@ -2012,6 +2044,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
      * which ends a fling at either end of the history.
      */
     private fun scrollByPixels(dy: Float, x: Float, y: Float): Boolean {
+        followMatch = false
         // With rows hidden behind the keyboard, a drag first moves the grid to show them, in a
         // full-screen program too. Past either end it scrolls as it always does.
         if (liftRoom > 0f) {
@@ -2106,8 +2139,10 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         if (more) postInvalidateOnAnimation()
     }
 
+    private var stoppingFling = false
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean {
+            stoppingFling = !scroller.isFinished
             scroller.forceFinished(true)
             return true
         }
@@ -2145,6 +2180,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
         }
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+            stoppingFling = false
             // Two fingers size the text or go to another pane. They don't scroll.
             if (scaling || selecting || e2.pointerCount > 1) return true
             if (keepSize && zoom > 1f) {
@@ -2414,8 +2450,11 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
             if (ended) cancelGestures(event)
             return true
         }
-        gestures.onTouchEvent(event)
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+        // A tap to stop motion isn't a click, nor the first tap of a double tap. Still allow a
+        // finger that keeps moving to take over the scroll and fling again.
+        if (stoppingFling && event.actionMasked == MotionEvent.ACTION_UP) cancelGestures(event)
+        else gestures.onTouchEvent(event)
+        if (ended) {
             scrollRemainder = 0f
             releaseEdges()
             draggingHandle = 0

@@ -57,11 +57,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.data.KeyDef
 import dev.compy.rex.RexKey
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -265,12 +267,25 @@ private fun RowScope.KeyButton(controller: WorkspaceController, def: KeyDef, onO
         }
     }
 
+    fun click(first: Boolean) {
+        when (def.kind) {
+            "sticky" -> return toggleModifier()
+            "composer" -> latestComposer.value()
+            "insert" -> attaching = true
+            else -> controller.press(def)
+        }
+        if (first) haptics.key()
+    }
+
     // The key takes touches over the row's whole height; what it draws stays a little inside that.
     Box(
         Modifier
             .weight(1f)
             .height(44.dp)
-            .semantics { contentDescription = def.label }
+            .semantics {
+                contentDescription = def.label
+                onClick { click(true); true }
+            }
             // Keyed on the controller too, or a key pressed before would go on typing into the
             // session it was first shown for.
             .pointerInput(def, controller) {
@@ -279,35 +294,11 @@ private fun RowScope.KeyButton(controller: WorkspaceController, def: KeyDef, onO
                         // Seen at once, but felt only when the key does something: a finger that
                         // lands here may be starting a swipe to another page.
                         pressed = true
-                        when {
-                            def.kind == "sticky" -> if (tryAwaitRelease()) toggleModifier()
-                            def.kind == "composer" -> if (tryAwaitRelease()) {
-                                latestComposer.value()
-                                haptics.key()
-                            }
-                            def.kind == "insert" -> if (tryAwaitRelease()) {
-                                attaching = true
-                                haptics.key()
-                            }
-                            repeats -> {
-                                controller.press(def)
-                                haptics.key()
-                                val repeat = scope.launch {
-                                    delay(400)
-                                    while (true) {
-                                        controller.press(def)
-                                        delay(60)
-                                    }
-                                }
-                                tryAwaitRelease()
-                                repeat.cancel()
-                            }
-                            else -> if (tryAwaitRelease()) {
-                                controller.press(def)
-                                haptics.key()
-                            }
+                        try {
+                            keyGesture(repeats, { tryAwaitRelease() }, ::click)
+                        } finally {
+                            pressed = false
                         }
-                        pressed = false
                     },
                 )
             },
@@ -340,5 +331,27 @@ private fun RowScope.KeyButton(controller: WorkspaceController, def: KeyDef, onO
             val target = controller.focusedBlockId?.takeIf { controller.insert?.canUpload(it) == true }
             AttachMenu(attaching, { attaching = false }, controller.insert, target?.let { InsertTarget(it) })
         }
+    }
+}
+
+/** Let the pager claim a swipe before sending anything. A hold repeats only until release or cancellation. */
+internal suspend fun keyGesture(
+    repeats: Boolean,
+    released: suspend () -> Boolean,
+    press: (first: Boolean) -> Unit,
+) = coroutineScope {
+    var sent = false
+    val repeat = if (repeats) launch {
+        delay(400)
+        while (true) {
+            press(!sent)
+            sent = true
+            delay(60)
+        }
+    } else null
+    try {
+        if (released() && !sent) press(true)
+    } finally {
+        repeat?.cancel()
     }
 }

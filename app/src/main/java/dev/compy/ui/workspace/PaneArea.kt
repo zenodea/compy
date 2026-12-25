@@ -590,7 +590,7 @@ private fun FloatingLayer(
                                     extent = extent,
                                     focused = blockId == controller.focusedBlockId,
                                     showFocusRing = inner.size > 1,
-                                    interactive = enabled,
+                                    interactive = enabled && shown,
                                     onTapped = {
                                         if (!front.value) connection.raiseLayer(sessionId, layer.id)
                                         onPaneTapped(blockId)
@@ -1322,7 +1322,7 @@ fun TerminalPane(
                 view.sizing = interactive
                 view.topSpace = if (handleSpace) with(density) { look.handleSpace.toPx() } else 0f
                 view.keepSize = settings.sizeModes[controller.sessionId] == SizeMode.Keep
-                view.paneFocused = focused && interactive && !chat
+                view.paneFocused = focused && interactive && !chat && !controller.finding
                 view.fontSizeSp = fontSize
                 view.emptyColor = emptyColor
                 view.look = terminalLook
@@ -1334,6 +1334,7 @@ fun TerminalPane(
                 view.bind(null)
             },
         )
+        val chatTop = if (chat && handleSpace) look.handleSpace else 0.dp
         // Chat and terminal swap with a fade-through: one goes, then the other comes, never both
         // half seen at once.
         AnimatedVisibility(chat, enter = chatSwap.targetContentEnter, exit = chatSwap.initialContentExit) {
@@ -1345,7 +1346,7 @@ fun TerminalPane(
                         haptics.toggle(false)
                         app.setChatShown(blockId, false)
                     },
-                    modifier = Modifier.fillMaxSize().padding(top = if (handleSpace) look.handleSpace else 0.dp),
+                    modifier = Modifier.fillMaxSize().padding(top = chatTop),
                 )
             }
         }
@@ -1357,9 +1358,10 @@ fun TerminalPane(
                     if (!chat) keyboard?.hide()
                     haptics.toggle(!chat)
                     app.setChatShown(blockId, !chat)
-                    latestTap.value()
+                    // Selecting this pane isn't a tap on its terminal: don't open the keyboard.
+                    if (!focused) latestTap.value()
                 },
-                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = chatTop).padding(6.dp),
             )
         }
         CopyModeOverlay(controller, blockId, copying.takeIf { interactive && !chat }, Modifier.align(Alignment.BottomCenter).padding(8.dp))

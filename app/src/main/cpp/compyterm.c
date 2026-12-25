@@ -775,7 +775,9 @@ JNIEXPORT jint JNICALL Java_dev_compy_term_GhosttyTerminal_nativeSearchHighlight
   GhosttySelectionBuffer buffer = { .ptr = storage, .cap = 128 };
   GhosttyResult r = ghostty_search_get(h->search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &buffer);
   if (r != GHOSTTY_SUCCESS && r != GHOSTTY_OUT_OF_SPACE) return 0;
-  size_t found = buffer.len < 128 ? buffer.len : 128;
+  // On OUT_OF_SPACE Ghostty reports the required length but leaves storage untouched.
+  // Only draw the selected match in that case.
+  size_t found = r == GHOSTTY_SUCCESS ? buffer.len : 0;
 
   GhosttyPointCoordinate selectedStart = {0}, selectedEnd = {0};
   GhosttySelection selected;
@@ -789,12 +791,19 @@ JNIEXPORT jint JNICALL Java_dev_compy_term_GhosttyTerminal_nativeSearchHighlight
   jint* values = (*env)->GetIntArrayElements(env, out, NULL);
   if (!values) return 0;
   jint count = 0;
+  // The view needs the selected row to lift it above the keyboard. A common needle can have
+  // more matches on screen than fit in storage, so reserve its place before copying the rest.
+  if (hasSelected && selectedStart.y < rows && selectedEnd.y < rows && cap > 0) {
+    values[0] = selectedStart.x; values[1] = (jint)selectedStart.y;
+    values[2] = selectedEnd.x; values[3] = (jint)selectedEnd.y; values[4] = 1;
+    count++;
+  }
   for (size_t i = 0; i < found && count < cap; i++) {
     GhosttyPointCoordinate a, b;
     if (!match_points(h, &storage[i], &a, &b) || a.y >= rows || b.y >= rows) continue;
+    if (hasSelected && a.x == selectedStart.x && a.y == selectedStart.y && b.x == selectedEnd.x && b.y == selectedEnd.y) continue;
     jint* v = values + (size_t)count * 5;
-    v[0] = a.x; v[1] = (jint)a.y; v[2] = b.x; v[3] = (jint)b.y;
-    v[4] = hasSelected && a.x == selectedStart.x && a.y == selectedStart.y && b.x == selectedEnd.x && b.y == selectedEnd.y;
+    v[0] = a.x; v[1] = (jint)a.y; v[2] = b.x; v[3] = (jint)b.y; v[4] = 0;
     count++;
   }
   (*env)->ReleaseIntArrayElements(env, out, values, 0);

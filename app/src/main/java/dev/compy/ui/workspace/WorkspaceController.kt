@@ -72,7 +72,19 @@ class WorkspaceController(
     private var sizesHeld = false
 
     internal val selection = Selection(connection.config.id, sessionId)
-    var focusedBlockId by mutableStateOf<String?>(null)
+    var finding by mutableStateOf(false)
+    private var focusedBlock by mutableStateOf<String?>(null)
+    var focusedBlockId: String?
+        get() = focusedBlock
+        set(value) {
+            if (value == focusedBlock) return
+            val previous = focusedView()
+            focusedBlock = value
+            // Move typing with the focus ring, without waiting a frame for Compose. PaneArea
+            // also applies focus to a view that arrives later or returns from chat or overview.
+            if (!finding) focusedView()?.takeIf { it.interactive }?.paneFocused = true
+            previous?.paneFocused = false
+        }
 
     /** Tabs, panes, zooms and minimizes asked for that the server hasn't shown back yet; see [PendingLayout]. */
     internal var pending by mutableStateOf(PendingLayout())
@@ -206,7 +218,7 @@ class WorkspaceController(
 
     fun view(blockId: String): TerminalView? = views[blockId]
 
-    fun focusedView(): TerminalView? = focusedBlockId?.let { views[it] } ?: views.values.firstOrNull()
+    fun focusedView(): TerminalView? = focusedBlockId?.let { views[it] }
 
     fun toggleSticky(mod: Int) {
         stickyMods = when {
@@ -231,9 +243,7 @@ class WorkspaceController(
         return mods
     }
 
-    private fun target(): String? = focusedBlockId ?: views.keys.firstOrNull()
-
-    fun sendKey(key: RexKey, blockId: String? = target()) {
+    fun sendKey(key: RexKey, blockId: String? = focusedBlockId) {
         val block = blockId ?: return
         // A pane in copy mode takes the key bar's keys itself: arrows move its cursor, esc leaves.
         if (views[block]?.copyKey(key) == true) return
@@ -356,7 +366,7 @@ class WorkspaceController(
     }
 
     /** Sends typed text. Long text and multi-line text go as a paste, so it arrives in one piece. */
-    fun sendText(text: String, blockId: String? = target()) {
+    fun sendText(text: String, blockId: String? = focusedBlockId) {
         val block = blockId ?: return
         if (views[block]?.copyText(text) == true) return
         // Typed after the start of a sequence, or inside a mode, the text is keys for those.
@@ -382,7 +392,7 @@ class WorkspaceController(
         }
     }
 
-    fun paste(text: String, blockId: String? = target()) {
+    fun paste(text: String, blockId: String? = focusedBlockId) {
         connection.paste(sessionId, blockId ?: return, text)
     }
 
@@ -398,7 +408,7 @@ class WorkspaceController(
      * Pastes from the clipboard. Several lines going to a program that doesn't take a paste as one
      * piece, such as a plain shell, would each run as a command, so those are confirmed first.
      */
-    fun pasteChecked(text: String, blockId: String? = target()) {
+    fun pasteChecked(text: String, blockId: String? = focusedBlockId) {
         val block = blockId ?: return
         val lines = text.trimEnd('\n', '\r').count { it == '\n' } + 1
         val whole = views[block]?.bracketedPaste == true
@@ -420,7 +430,7 @@ class WorkspaceController(
      * such as a screenshot just copied, is sent to the pane's machine instead, and Rex types the
      * path it arrives at, which is how a coding agent is handed an attachment.
      */
-    fun pasteClipboard(blockId: String? = target()) {
+    fun pasteClipboard(blockId: String? = focusedBlockId) {
         val block = blockId ?: return
         // Through the insert tray, which shows the upload's progress, as the key bar's paste does.
         if (insert?.pasteClipboardImage(InsertTarget(block)) == true) return

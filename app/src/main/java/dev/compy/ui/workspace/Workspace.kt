@@ -290,6 +290,8 @@ fun Workspace(
     }
     // What the host's keys do, for a keyboard to act on, kept current as the host's config changes.
     LaunchedEffect(connection, controller) { connection.keys.collect { map -> map?.let(controller::loadKeymap) } }
+    // Find borrows input focus until it closes, even if the server changes the active pane.
+    LaunchedEffect(controller, finding) { controller.finding = finding }
     val shownBlocks = window?.shownBlocks?.map { it.id }.orEmpty()
     val minimized = window?.minimizedLayers.orEmpty()
     val tray = remember { MutableTransitionState(minimized.isNotEmpty()) }
@@ -661,8 +663,10 @@ fun Workspace(
                                     onPaneTapped = { block ->
                                         if (block != controller.focusedBlockId) {
                                             controller.focusPane(block)
-                                        } else if (!settings.openKeyboardManually) {
-                                            controller.focusedView()?.showKeyboard()
+                                        } else if (!finding) {
+                                            controller.focusedView()?.let { view ->
+                                                if (settings.openKeyboardManually) view.requestFocus() else view.showKeyboard()
+                                            }
                                         }
                                         connection.clearAttention(block)
                                         app.notifier.cancel(block)
