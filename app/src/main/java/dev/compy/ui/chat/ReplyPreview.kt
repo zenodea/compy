@@ -1,6 +1,8 @@
 package dev.compy.ui.chat
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -27,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.compy.ui.common.Motion
 import dev.compy.ui.common.RoundButton
 
 @Composable
@@ -54,19 +57,22 @@ private fun QuoteRow(quote: String, modifier: Modifier = Modifier, highlight: St
         expanded = !expanded
     } else Modifier
     Row(
-        modifier.height(IntrinsicSize.Min).clip(RoundedCornerShape(8.dp)).background(scheme.surfaceContainerHigh).then(toggle),
+        modifier.clip(RoundedCornerShape(10.dp)).background(scheme.primary.copy(alpha = 0.09f))
+            .then(toggle).animateContentSize(Motion.move(Motion.BRISK), alignment = Alignment.TopStart).height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Spacer(Modifier.width(3.dp).fillMaxHeight().background(scheme.primary))
-        Text(
-            highlightMatch(AnnotatedString(quote), highlight),
-            Modifier.weight(1f, fill = onCancel != null).padding(vertical = 6.dp, horizontal = 4.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = scheme.onSurfaceVariant,
-            maxLines = if (expanded || (highlight.isNotBlank() && quote.contains(highlight, ignoreCase = true))) Int.MAX_VALUE else 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(Modifier.weight(1f, fill = onCancel != null).padding(vertical = 7.dp, horizontal = 4.dp)) {
+            if (onCancel != null) Text("Replying to", style = MaterialTheme.typography.labelMedium, color = scheme.primary)
+            Text(
+                highlightMatch(AnnotatedString(quote), highlight),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurface,
+                maxLines = if (expanded || (highlight.isNotBlank() && quote.contains(highlight, ignoreCase = true))) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (onCancel != null) RoundButton(Icons.Rounded.Close, "Cancel reply", filled = false, onClick = onCancel)
     }
 }

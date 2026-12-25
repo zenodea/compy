@@ -4,7 +4,6 @@ import dev.compy.rex.agent.ChatEntry
 import dev.compy.rex.agent.ChatImage
 import dev.compy.rex.agent.ToolResult
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -12,7 +11,7 @@ class ActivityRowsTest {
     private fun tool(key: String) = ChatEntry.Tool(key, key, "Read", "src/main/Agent Chat.kt", null)
 
     @Test
-    fun onlyConsecutiveToolsAreGroupedAndNewestStaysFirst() {
+    fun thinkingAndToolsStayInOrderBetweenMessages() {
         val newest = tool("6")
         val pending = tool("5")
         val reply = ChatEntry.Assistant("4", "Reply")
@@ -20,20 +19,23 @@ class ActivityRowsTest {
         val single = tool("2")
         val user = ChatEntry.User("1", "Question")
         assertEquals(
-            listOf(listOf(newest, pending), listOf(reply), listOf(thinking), listOf(single), listOf(user)),
-            groupActivity(listOf(newest, pending, reply, thinking, single, user)),
+            listOf(listOf(user), listOf(single, thinking), listOf(reply), listOf(pending, newest)),
+            groupActivity(listOf(user, single, thinking, reply, pending, newest)),
         )
         assertTrue(groupActivity(emptyList()).isEmpty())
     }
 
     @Test
-    fun pendingFailedAndImageResultsRemainVisibleEvenForUnsavedImages() {
-        val call = tool("1")
-        assertFalse(call.canCollapse())
-        assertFalse(call.copy(result = ToolResult(false, "failed")).canCollapse())
-        assertFalse(call.copy(result = ToolResult(true, "", listOf(ChatImage(0L, 0, 10)))).canCollapse())
-        assertFalse(call.copy(result = ToolResult(true, "", listOf(null))).canCollapse())
-        assertTrue(call.copy(result = ToolResult(true, "done")).canCollapse())
+    fun failureImagesAndPendingCallsFoldTogetherButNotAcrossNotices() {
+        val run = listOf(
+            tool("1").copy(result = ToolResult(false, "failed")),
+            ChatEntry.Thinking("2", "Retry"),
+            tool("3").copy(result = ToolResult(true, "", listOf(ChatImage(0L, 0, 10)))),
+            tool("4"),
+        )
+        val notice = ChatEntry.Notice("5", "Stopped")
+        val last = tool("6")
+        assertEquals(listOf(run, listOf(notice), listOf(last)), groupActivity(run + notice + last))
     }
 
     @Test

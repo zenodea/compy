@@ -34,7 +34,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.fadeIn
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateContentSize
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -200,8 +201,7 @@ fun AgentChat(
                     onGallery = { gallery = true },
                     reading = controller.chatReading(blockId),
                     onQuote = if (status?.isBlocked == true) null else { quote ->
-                        val draft = controller.app.drafts.field(controller.connection.config.id, blockId)
-                        draft.setTextAndPlaceCursorAtEnd(quotedReply(quote) + draft.text)
+                        controller.app.drafts.setReply(controller.connection.config.id, blockId, quote)
                         composerFocus.requestFocus()
                     },
                     modifier = Modifier.weight(1f),
@@ -259,15 +259,16 @@ internal fun ChatBody(
     var showAll by rememberSaveable(reading) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val rows = remember(entries, showAll) {
-        if (showAll) entries.asReversed().map { listOf(it) } else groupActivity(entries.asReversed())
+        if (showAll) entries.map { listOf(it) } else groupActivity(entries)
     }
     // A tool visible during search or Show all can be inside a folded group on return.
     val start = remember(reading) {
         reading?.anchor?.let { key -> rows.indexOfFirst { row -> row.any { it.key == key } } } ?: -1
     }
-    val list = rememberLazyListState(start.coerceAtLeast(0), if (start >= 0) reading?.offset ?: 0 else 0)
+    // The trailing spacer is a stable end target even when the last message is taller than the screen.
+    val list = rememberLazyListState(if (start < 0) rows.size else start, if (start >= 0) reading?.offset ?: 0 else 0)
     val scope = rememberCoroutineScope()
-    // Newest first, which is the order the list holds them in.
+    // Search and unread counts still walk backwards from the newest message.
     val shown = entries.asReversed()
     var query by rememberSaveable { mutableStateOf("") }
     val finding = searching && query.isNotBlank()
@@ -280,9 +281,11 @@ internal fun ChatBody(
     var at by remember(query) { mutableIntStateOf(0) }
     val current = matches.getOrNull(at.coerceIn(0, maxOf(0, matches.size - 1)))
     // Keep search indices one-to-one with the transcript, even inside folded tool runs.
-    val visibleRows = remember(rows, finding) { if (finding) shown.map { listOf(it) } else rows }
-    LaunchedEffect(current, query) { if (current != null) list.animateScrollToItem(current) }
-    val away by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0 } }
+    val visibleRows = remember(rows, finding) { if (finding) entries.map { listOf(it) } else rows }
+    LaunchedEffect(current, query, entries.size) {
+        if (current != null && current in entries.indices) list.animateScrollToItem(entries.lastIndex - current)
+    }
+    val away by remember(list) { derivedStateOf { list.canScrollForward } }
     var seen by rememberSaveable(reading) { mutableStateOf(reading?.seen ?: entries.lastOrNull()?.key) }
     val newest = entries.lastOrNull()?.key
     LaunchedEffect(away, newest, searching) { if (!away && !searching) seen = newest }
@@ -295,22 +298,23 @@ internal fun ChatBody(
     DisposableEffect(reading, list) {
         onDispose {
             reading?.seen = latestSeen
-            reading?.anchor = list.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String
+            reading?.anchor = if (list.canScrollForward) list.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String else null
             reading?.offset = list.firstVisibleItemScrollOffset
         }
     }
     fun jumpPrompt(older: Boolean) {
-        val from = list.firstVisibleItemIndex
-        val range = if (older) from + 1 until rows.size else from - 1 downTo 0
+        val from = if (away) list.firstVisibleItemIndex else rows.size
+        val range = if (older) from - 1 downTo 0 else from + 1 until rows.size
         val index = range.firstOrNull { rows.getOrNull(it)?.first() is ChatEntry.User } ?: return
         scope.launch { list.animateScrollToItem(index) }
     }
     Column(modifier) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            Conversation(visibleRows, feed, hasOlder && !finding, loadingOlder, list,
+            Conversation(visibleRows, feed, hasOlder && !finding, list,
                 current?.let { shown.getOrNull(it)?.key }, topPadding, onOpenImage, Modifier.fillMaxSize(),
                 onQuote = onQuote.takeUnless { searching }, query = query, follow = !away && !searching,
                 firstUnread = firstUnread.takeUnless { searching })
+            if (loadingOlder) CircularProgressIndicator(Modifier.align(Alignment.TopCenter).padding(top = 10.dp).size(20.dp), strokeWidth = 2.dp)
             if (!searching && onSearch != null && onGallery != null) {
                 Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 48.dp)) {
                     CornerButton(Icons.Rounded.MoreVert, "Conversation options", { menu = true })
@@ -323,7 +327,7 @@ internal fun ChatBody(
                         option("Conversation images", Icons.Rounded.PhotoLibrary, onGallery)
                         option("Older prompt", Icons.Rounded.KeyboardArrowUp) { jumpPrompt(true) }
                         option("Newer prompt", Icons.Rounded.KeyboardArrowDown) { jumpPrompt(false) }
-                        option(if (showAll) "Group tool calls" else "Show all tool calls", Icons.Rounded.Build) { showAll = !showAll }
+                        option(if (showAll) "Group activity" else "Show all activity", Icons.Rounded.Build) { showAll = !showAll }
                     }
                 }
             }
@@ -333,7 +337,7 @@ internal fun ChatBody(
                 enter = fadeIn(motion(MOTION_SHORT)) + scaleIn(motion(MOTION_SHORT), initialScale = 0.7f),
                 exit = fadeOut(motion(MOTION_SHORT)) + scaleOut(motion(MOTION_SHORT), targetScale = 0.7f),
             ) {
-                val jump = { scope.launch { list.animateScrollToItem(0) }; Unit }
+                val jump = { scope.launch { list.animateScrollToItem(rows.size) }; Unit }
                 if (unread > 0) {
                     Surface(onClick = jump, shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -466,7 +470,6 @@ private fun Conversation(
     rows: List<List<ChatEntry>>,
     feed: TranscriptFeed?,
     hasOlder: Boolean,
-    loadingOlder: Boolean,
     list: LazyListState,
     current: String?,
     topPadding: Dp,
@@ -477,13 +480,13 @@ private fun Conversation(
     follow: Boolean,
     firstUnread: String?,
 ) {
-    // Near the top (the end of a reversed list): read further back.
+    // Read further back as the first few messages come into view.
     LaunchedEffect(list, hasOlder, feed) {
         if (!hasOlder || feed == null) return@LaunchedEffect
-        snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+        snapshotFlow { list.firstVisibleItemIndex }
             .distinctUntilChanged()
-            .collect { last ->
-                if (last < list.layoutInfo.totalItemsCount - 4) return@collect
+            .collect { first ->
+                if (first >= 4) return@collect
                 // A read can add nothing to show, such as a chunk holding only tool results, and
                 // the list then never moves to ask again. So keep reading, a few times at most.
                 repeat(OLDER_READS) {
@@ -495,9 +498,23 @@ private fun Conversation(
             }
     }
     // Follow new messages while reading the newest ones, but not while reading back.
-    val newest = rows.firstOrNull()?.first()?.key
+    val newest = rows.lastOrNull()?.last()
+    var previous by remember(list) { mutableStateOf(newest) }
     LaunchedEffect(newest) {
-        if (newest != null && follow) list.animateScrollToItem(0)
+        val changed = previous != newest
+        previous = newest
+        if (changed && newest != null && follow) list.animateScrollToItem(rows.size)
+    }
+    // Follow a shrinking viewport (keyboard, reply preview), never a row growing under a tap.
+    LaunchedEffect(list) {
+        var height = 0
+        var atEnd = false
+        snapshotFlow { list.layoutInfo.viewportSize.height to !list.canScrollForward }.collect { (next, end) ->
+            val pinned = next < height && atEnd && !list.isScrollInProgress
+            height = next
+            atEnd = end || pinned
+            if (pinned) list.scrollToItem((list.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+        }
     }
     if (rows.isEmpty()) {
         Centered(modifier) {
@@ -517,21 +534,31 @@ private fun Conversation(
     }) {
         LazyColumn(
             state = list,
-            reverseLayout = true,
+            // Top anchoring keeps the tapped header still as its contents grow below it.
             // Room at the top for the buttons in the pane's corner.
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topPadding, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().drawWithCache {
+                val edge = minOf(18.dp.toPx(), size.height / 2)
+                val clear = scheme.surface.copy(alpha = 0f)
+                val top = Brush.verticalGradient(listOf(scheme.surface, clear), endY = edge)
+                val bottom = Brush.verticalGradient(listOf(clear, scheme.surface), startY = size.height - edge)
+                onDrawWithContent {
+                    drawContent()
+                    if (list.canScrollBackward) drawRect(top)
+                    if (list.canScrollForward) drawRect(bottom)
+                }
+            },
         ) {
-            items(rows, key = { it.last().key }) { group ->
+            items(rows, key = { it.first().key }) { group ->
                 val entry = group.first()
                 // The match a search is on has a line around it.
                 val found = entry.key == current
                 Column(
-                    // A new message slides the others up and fades in, rather than popping in.
+                    // The disclosure itself animates height. A placement spring would chase it each frame.
                     Modifier.animateItem(
                         fadeInSpec = Motion.enter(Motion.SHORT),
-                        placementSpec = Motion.spatialOffset(),
+                        placementSpec = null,
                         fadeOutSpec = Motion.exit(),
                     ) then if (found) {
                         Modifier.clip(RoundedCornerShape(12.dp)).background(scheme.primary.copy(alpha = 0.12f)).padding(4.dp)
@@ -547,9 +574,7 @@ private fun Conversation(
                     else Entry(feed, entry, onOpenImage, onQuote, if (found) query else "")
                 }
             }
-            if (loadingOlder) {
-                item(key = "older") { Centered { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) } }
-            }
+            item { Spacer(Modifier.height(1.dp)) }
         }
     }
 }
@@ -609,7 +634,7 @@ private fun Entry(feed: TranscriptFeed?, entry: ChatEntry, onOpenImage: (ChatIma
             ) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (entry.text.isNotEmpty()) {
-                        Text(highlightMatch(AnnotatedString(entry.text), highlight), style = MaterialTheme.typography.bodyMedium, color = scheme.onPrimaryContainer)
+                        SentReplyText(entry.text, highlight)
                     }
                     if (entry.images.isNotEmpty()) {
                         if (feed != null) ChatImageRow(feed, entry.images, onOpenImage) else PicturesNote(entry.images.size)
@@ -683,11 +708,12 @@ private fun Expandable(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(scheme.surfaceContainer)
-            .clickable(enabled = detail != null) { open = !open }
-            .animateContentSize()
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 42.dp).clickable(enabled = detail != null) { open = !open },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Icon(icon, null, Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
             Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
             Text(
@@ -700,23 +726,23 @@ private fun Expandable(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (open && detail != null) DisableSelection { CopyButton(detail, Modifier.size(22.dp)) }
-            if (mark != null) Icon(mark, null, Modifier.size(14.dp), tint = if (failed) scheme.error else scheme.onSurfaceVariant)
+            if (mark != null) Icon(mark, if (failed) "Failed" else "Completed", Modifier.size(14.dp), tint = if (failed) scheme.error else scheme.onSurfaceVariant)
+            if (detail != null) ActivityChevron(open)
         }
-        if (open && detail != null) {
-            Text(
-                detail,
-                Modifier
-                    .padding(top = 6.dp)
-                    .heightIn(max = 420.dp)
-                    // Without this the rest of a long result is cut off with no way to reach it.
-                    .verticalScroll(rememberScrollState())
-                    .then(if (mono) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = if (mono) FontFamily.Monospace else null,
-                color = scheme.onSurfaceVariant,
-                softWrap = !mono,
-            )
+        if (detail != null) ActivityDetails(open) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                Text(
+                    detail,
+                    Modifier.weight(1f).heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                        .then(if (mono) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = if (mono) FontFamily.Monospace else null,
+                    color = scheme.onSurfaceVariant,
+                    softWrap = !mono,
+                )
+                DisableSelection { CopyButton(detail) }
+            }
         }
     }
 }
@@ -739,7 +765,11 @@ private fun Composer(controller: WorkspaceController, blockId: String, feed: Tra
     val attached = tray?.items?.isNotEmpty() == true
     val target = InsertTarget(blockId, toMessage = true)
     Column(Modifier.fillMaxWidth()) {
-        val prefix = if (text.text.startsWith('/')) text.text.toString() else ""
+        val reply = drafts.reply(serverId, blockId)
+        reply?.let {
+            ReplyPreview(it, Modifier.padding(horizontal = 8.dp)) { drafts.setReply(serverId, blockId, null) }
+        }
+        val prefix = if (reply == null && text.text.startsWith('/')) text.text.toString() else ""
         val commands = remember(entries, prefix) { recentCommands(entries, prefix) }
         if (commands.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
             for (name in commands) TextButton(onClick = { text.setTextAndPlaceCursorAtEnd("$name ") }) { Text(name) }
