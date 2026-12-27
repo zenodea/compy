@@ -1,0 +1,1 @@
+Tap a window icon in Sessions to select up to 20 windows in one session and close them with one Undo. Use Up, Down and Enter above the terminal keyboard button. Swipe in-app banners left or right to dismiss. The block picker stays the same size while loading, and flicking past the last Go to result no longer shakes the sheet.
