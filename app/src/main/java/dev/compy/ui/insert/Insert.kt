@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.rex.ServerConnection
+import dev.compy.rex.agent.TranscriptFeed.Conversation
 import dev.compy.system.InsertFiles
 import dev.compy.system.RecentScreenshots
 import kotlinx.coroutines.CancellationException
@@ -39,6 +40,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 import dev.compy.ui.common.CompyDropdownMenu
 import dev.compy.ui.common.RoundButton
@@ -46,18 +49,22 @@ import dev.compy.ui.workspace.WorkspaceController
 
 /**
  * Where photos and files go: straight into the pane [blockId], whose program gets their paths
- * typed as soon as they arrive, or [toMessage], onto the message being written to it.
+ * typed as soon as they arrive, or onto the message being written in [conversation].
  */
-data class InsertTarget(val blockId: String, val toMessage: Boolean = false) {
-    /** For keeping the target while a picker is open, when Android may recreate the screen. */
-    fun encode() = (if (toMessage) "m:" else "p:") + blockId
+data class InsertTarget(val blockId: String, val conversation: Conversation? = null) {
+    /** InsertPickers saves this as one line, even if an identifier contains a newline. */
+    fun encode() = if (conversation == null) "p:$blockId" else
+        "c:" + Json.encodeToString(listOf(blockId, conversation.agent, conversation.id))
 
     companion object {
-        fun decode(text: String?): InsertTarget? = when {
-            text == null || text.length < 3 -> null
-            text.startsWith("m:") -> InsertTarget(text.substring(2), toMessage = true)
-            text.startsWith("p:") -> InsertTarget(text.substring(2))
-            else -> null
+        fun decode(text: String?): InsertTarget? {
+            if (text == null || text.length < 3) return null
+            if (text.startsWith("p:")) return InsertTarget(text.substring(2))
+            // Old m: picks have no conversation. Never redirect them to the terminal or a new chat.
+            if (!text.startsWith("c:")) return null
+            val parts = runCatching { Json.decodeFromString<List<String>>(text.substring(2)) }.getOrNull() ?: return null
+            if (parts.size != 3 || parts.any { it.isBlank() }) return null
+            return InsertTarget(parts[0], Conversation(parts[1], parts[2]))
         }
     }
 }
@@ -87,8 +94,7 @@ class Inserter internal constructor(private val controller: WorkspaceController,
 
     fun camera(target: InsertTarget) = open(InsertPickers.Pick.Camera, target)
 
-    /** The photos and files added to the message being written to the pane [blockId]. */
-    fun tray(blockId: String): AttachmentTray = Trays.of(context, app.scope, controller.connection, controller.sessionId, blockId) { shrink }
+    fun tray(target: InsertTarget): AttachmentTray = Trays.of(context, app.scope, controller.connection, controller.sessionId, target) { shrink }
 
     /** Sends [uris] to [target]. [temps] are Compy's own copies, by uri, deleted once sent. */
     fun deliver(target: InsertTarget, uris: List<Uri>, temps: Map<Uri, File> = emptyMap()) =
@@ -170,22 +176,27 @@ internal fun insertInto(
     temps: Map<Uri, File>,
 ) {
     if (uris.isEmpty()) return
-    if (target.toMessage) {
-        Trays.of(context, scope, connection, sessionId, target.blockId, shrink).add(uris, temps)
+    if (target.conversation != null) {
+        Trays.of(context, scope, connection, sessionId, target, shrink).add(uris, temps)
     } else {
         Uploads.start(context, scope, shrink(), connection, sessionId, target.blockId, uris, uris.mapNotNull { temps[it] })
     }
 }
 
-/** Every pane's attachment tray, kept while the app runs so a message's files outlast its screen. */
+/** A conversation's attachments outlast its screen, but never follow a pane into another chat. */
 internal object Trays {
-    private val trays = HashMap<Pair<ServerConnection, String>, AttachmentTray>()
+    private data class Key(val connection: ServerConnection, val sessionId: String, val target: InsertTarget)
+    private val trays = HashMap<Key, AttachmentTray>()
 
     /** Screenshots not to suggest again. */
     val forgotten = mutableStateListOf<Uri>()
 
-    fun of(context: Context, scope: CoroutineScope, connection: ServerConnection, sessionId: String, blockId: String, shrink: () -> Boolean): AttachmentTray =
-        trays.getOrPut(connection to blockId) { AttachmentTray(context.applicationContext, scope, connection, sessionId, blockId, shrink) }
+    fun of(context: Context, scope: CoroutineScope, connection: ServerConnection, sessionId: String, target: InsertTarget, shrink: () -> Boolean): AttachmentTray {
+        requireNotNull(target.conversation)
+        return trays.getOrPut(Key(connection, sessionId, target)) {
+            AttachmentTray(context.applicationContext, scope, connection, sessionId, target.blockId, shrink)
+        }
+    }
 }
 
 /** The session screen's way to get photos and files into its panes. */

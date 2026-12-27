@@ -1,5 +1,6 @@
 package dev.compy.ui.insert
 
+import dev.compy.rex.agent.TranscriptFeed.Conversation
 import dev.compy.system.InsertFiles
 import dev.compy.system.PhotoShrink
 import dev.compy.system.RecentScreenshots
@@ -13,12 +14,20 @@ class InsertTest {
     @Test
     fun keepsWhereAPickerAnswerGoes() {
         val pane = InsertTarget("block:1")
-        val message = InsertTarget("block:2", toMessage = true)
+        val message = InsertTarget("block:1", Conversation("agent:1", "chat:\n2"))
+        assertEquals(pane, InsertTarget.decode("p:block:1"))
         assertEquals(pane, InsertTarget.decode(pane.encode()))
+        assertFalse(message.encode().contains('\n'))
         assertEquals(message, InsertTarget.decode(message.encode()))
+        assertFalse(message == InsertTarget("block:1", Conversation("agent:1", "different")))
+        assertFalse(message == InsertTarget("block:1", Conversation("other", "chat:\n2")))
         assertNull(InsertTarget.decode(null))
         assertNull(InsertTarget.decode("x:block:1"))
         assertNull(InsertTarget.decode("p:"))
+        assertNull(InsertTarget.decode("m:block:1"))
+        assertNull(InsertTarget.decode("c:broken"))
+        assertNull(InsertTarget.decode("""c:["block","agent"]"""))
+        assertNull(InsertTarget.decode("""c:["block","agent"," "]"""))
     }
 
     @Test
