@@ -1,6 +1,10 @@
 package dev.compy.rex.agent
 
+import dev.compy.rex.RexError
 import dev.compy.rex.ServerConfig
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import dev.compy.rex.ServerConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
@@ -21,10 +25,13 @@ class TranscriptFeedTest {
         "session", "block", read,
     )
 
-    private fun page(start: Long, stop: Long, text: String = "", count: Int = 1) = buildJsonObject {
+    private fun page(start: Long, stop: Long, text: String = "", count: Int = 1, session: String = "conversation",
+                     block: String = "block", agent: String = "pi", version: Int = 5) = buildJsonObject {
         put("available", true)
-        put("agent", "pi")
-        put("session", "conversation")
+        put("block_id", block)
+        put("version", version)
+        put("agent", agent)
+        put("session", session)
         put("start", start)
         put("stop", stop)
         putJsonArray("lines") {
@@ -32,6 +39,42 @@ class TranscriptFeedTest {
                 add(JsonPrimitive("""{"type":"message","message":{"role":"user","content":[{"type":"text","text":"$text"}]}}"""))
             }
         }
+    }
+
+    @Test fun wrongPaneBlankSessionAndOldHelpersCannotSupplyChats() = runBlocking {
+        for (wrong in listOf(page(0, 10, "other", block = "neighbor"), page(0, 10, "other", session = ""),
+            page(0, 10, "other", version = 4))) {
+            val state = feed { _, _ -> wrong }.readAll()
+            assertTrue(state.entries.isEmpty())
+            assertTrue(state.status == TranscriptFeed.Status.Unverified || state.status == TranscriptFeed.Status.Outdated)
+        }
+    }
+
+    @Test fun changedAgentOrSessionNeverAppendsToOldTextOrAcceptsAStaleSend() = runBlocking {
+        for (next in listOf(page(0, 10, "new", session = "replacement"), page(0, 10, "new", agent = "rip"))) {
+            var first = true
+            val feed = feed { after, _ ->
+                if (first) { first = false; page(0, 10, "old") }
+                else if (after == null) next else JsonObject(next + ("start" to JsonPrimitive(10)))
+            }
+            val previous = feed.readAll().conversation!!
+            val error = runCatching { feed.verify(previous) }.exceptionOrNull()
+            assertEquals("chat_changed", (error as? RexError)?.code)
+            assertEquals(listOf("new"), feed.state.value.entries.map { (it as ChatEntry.User).text })
+        }
+    }
+
+    @Test fun staleHistoryAndFailedReopensHideThePreviousConversation() = runBlocking {
+        val feed = feed { _, before -> if (before == null) page(10, 20, "old") else page(0, 10, "new", session = "changed") }
+        assertTrue(feed.readAll().entries.isEmpty())
+        var online = true
+        val cached = feed { _, _ -> if (online) page(0, 10, "old") else throw RexError("disconnected", "offline", 0) }
+        assertEquals(1, cached.readAll().entries.size)
+        online = false
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { cached.run() }
+        assertTrue(cached.state.value.status is TranscriptFeed.Status.Failed)
+        assertTrue(cached.state.value.entries.isEmpty())
+        job.cancelAndJoin()
     }
 
     @Test

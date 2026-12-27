@@ -92,8 +92,12 @@ action asks with `rex.ui.pick` or `rex.ui.input` show in Compy from revision 17.
 
 ### Agent chat
 
-For Rip, update the host action to version 4. It matches the running process to the `.pid` file
-beside its transcript in `~/.rip/sessions`, not the newest conversation in the project.
+**Update the host helper to version 5** in Compy before using chat. The helper checks which
+conversation belongs to the requested pane, never guessing from the newest file in a project.
+For Rip, Pi and Codex it needs `lsof` or Linux `/proc` access to identify a single transcript
+open for writing by the foreground process. Claude Code uses its per-process session record.
+If the agent closes its file between writes or the match is ambiguous, use the terminal while
+Compy keeps checking. Drafts and attachments stay with the original chat.
 
 Rex doesn't share agents' conversations with clients, so Compy reads them through a small action
 on the host. Open an agent's chat in Compy and tap **Set up**. Compy runs the setup on the host

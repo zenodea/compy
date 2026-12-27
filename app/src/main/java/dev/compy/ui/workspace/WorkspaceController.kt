@@ -194,8 +194,11 @@ class WorkspaceController(
     var portsShown by mutableStateOf(false)
 
     private val feeds = HashMap<String, TranscriptFeed>()
-    private val reading = HashMap<String, dev.compy.ui.chat.ChatReading>()
-    internal fun chatReading(blockId: String) = reading.getOrPut(blockId) { dev.compy.ui.chat.ChatReading() }
+    private val reading = HashMap<String, Pair<TranscriptFeed.Conversation, dev.compy.ui.chat.ChatReading>>()
+    internal fun chatReading(blockId: String, conversation: TranscriptFeed.Conversation): dev.compy.ui.chat.ChatReading {
+        reading[blockId]?.takeIf { it.first == conversation }?.let { return it.second }
+        return dev.compy.ui.chat.ChatReading().also { reading[blockId] = conversation to it }
+    }
 
     /** The conversation of the agent in a pane, kept while the session is open so switching back is instant. */
     fun feed(blockId: String): TranscriptFeed = feeds.getOrPut(blockId) { TranscriptFeed(connection, sessionId, blockId) }

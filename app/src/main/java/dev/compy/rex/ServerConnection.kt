@@ -35,6 +35,8 @@ import okio.ByteString.Companion.encodeUtf8
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import dev.compy.rex.agent.ChatImage
+import dev.compy.rex.agent.TranscriptFeed
+import dev.compy.rex.agent.conversationFor
 import dev.compy.rex.files.FetchProgress
 import dev.compy.rex.files.FetchSink
 import dev.compy.rex.files.Fetched
@@ -340,10 +342,11 @@ class ServerConnection(
         sendMessage(sessionId, blockId, text, enter = true)
 
     /** Wait for the paste acknowledgement before sending Enter. Never replay either operation. */
-    suspend fun sendMessage(sessionId: String, blockId: String, text: String, enter: Boolean, beforeSend: suspend () -> Unit = {}) =
+    suspend fun sendMessage(sessionId: String, blockId: String, text: String, enter: Boolean,
+                            beforeEnter: suspend () -> Unit = {}, beforeSend: suspend () -> Unit = {}) =
         whileSending(blockId) {
             withControl(requireConnected = true) {
-                deliverMessage(sessionId, blockId, text, enter, beforeSend = beforeSend)
+                deliverMessage(sessionId, blockId, text, enter, beforeSend = beforeSend, beforeEnter = beforeEnter)
             }
         }
 
@@ -360,6 +363,7 @@ class ServerConnection(
     private suspend fun deliverMessage(
         sessionId: String, blockId: String, text: String, enter: Boolean,
         report: String? = null, beforePaste: () -> Unit = {}, beforeSend: suspend () -> Unit = {},
+        beforeEnter: suspend () -> Unit = {},
     ) {
         val c = control?.takeIf { state.value == ConnectionState.Connected }
             ?: throw RexError("disconnected", "Not connected to ${_label.value}", 0)
@@ -384,6 +388,8 @@ class ServerConnection(
         }
         if (!enter) return
         try {
+            beforeEnter()
+            if (control !== c) throw RexError("disconnected", "Connection changed before Enter", 0)
             c.call("client.key", ids(sessionId, blockId) { put("key", RexKey.ENTER.toJson()) })
         } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
@@ -1575,7 +1581,7 @@ class ServerConnection(
      * An image from a pane's agent transcript, read in parts, or null when the transcript no
      * longer has it. Throws [RexError] with code `not_found` when the host's compy.lua predates images.
      */
-    suspend fun readTranscriptImage(sessionId: String, blockId: String, image: ChatImage): ByteArray? {
+    suspend fun readTranscriptImage(sessionId: String, blockId: String, image: ChatImage, expected: TranscriptFeed.Conversation): ByteArray? {
         val base64 = StringBuilder()
         while (true) {
             val part = transcriptAction(sessionId, blockId, IMAGE_ACTION, buildJsonObject {
@@ -1583,7 +1589,7 @@ class ServerConnection(
                 put("index", image.index)
                 put("from", base64.length)
             }, timeoutMs = 30_000) ?: return null
-            if (part["available"].bool() != true) return null
+            if (part["available"].bool() != true || part.conversationFor(blockId) != expected) return null
             val data = part["data"].str().orEmpty()
             base64.append(data)
             if (part["done"].bool() == true || data.isEmpty()) break
@@ -1593,13 +1599,14 @@ class ServerConnection(
     }
 
     /** Every image in a pane's agent transcript, oldest first, or null when compy.lua predates images. */
-    suspend fun listTranscriptImages(sessionId: String, blockId: String): List<ChatImage>? {
+    suspend fun listTranscriptImages(sessionId: String, blockId: String, expected: TranscriptFeed.Conversation): List<ChatImage>? {
         val result = try {
             transcriptAction(sessionId, blockId, IMAGES_ACTION, buildJsonObject { }, timeoutMs = 30_000)
         } catch (e: RexError) {
             if (e.code == "not_found") return null
             throw e
         } ?: return emptyList()
+        if (result.conversationFor(blockId) != expected) return emptyList()
         return result["images"].arr().orEmpty().mapNotNull { item ->
             val o = item.obj() ?: return@mapNotNull null
             ChatImage(o["offset"].long() ?: return@mapNotNull null, o["index"].int() ?: return@mapNotNull null, o["bytes"].int() ?: 0)
@@ -1641,16 +1648,18 @@ class ServerConnection(
      * paths into the terminal, as a drop of local files would. [onProgress] gets bytes sent and
      * the total. Throws [RexError] with a message meant for people.
      */
-    suspend fun upload(sessionId: String, blockId: String, files: List<UploadFile>, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
+    suspend fun upload(sessionId: String, blockId: String, files: List<UploadFile>,
+                       beforeFinish: suspend () -> Unit = {}, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
         if (files.isEmpty()) return
         try {
-            withControl { uploadFiles(sessionId, blockId, files, onProgress) }
+            withControl { uploadFiles(sessionId, blockId, files, beforeFinish, onProgress) }
         } finally {
             files.forEach { runCatching { it.discard() } }
         }
     }
 
-    private suspend fun uploadFiles(sessionId: String, blockId: String, files: List<UploadFile>, onProgress: (Long, Long) -> Unit) {
+    private suspend fun uploadFiles(sessionId: String, blockId: String, files: List<UploadFile>,
+                                    beforeFinish: suspend () -> Unit, onProgress: (Long, Long) -> Unit) {
         val c = control ?: throw RexError("disconnected", "Not connected to ${_label.value}", 0)
         if (apiRevision < UPLOAD_API_REVISION) throw RexError("not_supported", uploadRefusal(RexError("method_not_found", "", 0)), 0)
         ensureAttached(sessionId)
@@ -1681,10 +1690,13 @@ class ServerConnection(
                 }
                 val stream = UploadStream(http, config.base, ticket)
                 streams += stream
-                stream.send(file) { n ->
+                stream.send(file, end = false) { n ->
                     sent += n
                     onProgress(sent, total)
                 }
+                // Ending the upload types its path into the live pane.
+                beforeFinish()
+                if (control !== c || !stream.end()) throw RexError("closed", "Upload stopped before completion", 0)
             }
             for (stream in streams) {
                 val (code, reason) = withTimeoutOrNull(UPLOAD_FINISH_MS) { stream.result() }

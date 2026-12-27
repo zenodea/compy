@@ -41,12 +41,16 @@ class TranscriptFeed(
         data object Outdated : Status
         /** Nothing Compy knows how to read is running in the pane. */
         data object NoAgent : Status
+        data object Unverified : Status
         data class Unsupported(val agent: String) : Status
         data class Failed(val message: String) : Status
     }
 
+    data class Conversation(val agent: String, val id: String)
+
     data class State(
         val status: Status = Status.Loading,
+        val conversation: Conversation? = null,
         val agent: String? = null,
         val entries: List<ChatEntry> = emptyList(),
         val hasOlder: Boolean = false,
@@ -66,7 +70,7 @@ class TranscriptFeed(
     val state: StateFlow<State> = _state.asStateFlow()
 
     private val lock = Mutex()
-    private var session: String? = null
+    private var conversation: Conversation? = null
     private var parser: TranscriptParser? = null
     private var start = 0L
     private var stop = 0L
@@ -79,28 +83,46 @@ class TranscriptFeed(
     }
 
     /** Names an image uniquely, even across sessions of the same pane. */
-    fun imageKey(image: ChatImage): String = "$blockId:$session:${image.offset}:${image.index}"
+    fun imageKey(image: ChatImage, expected: Conversation): String =
+        "${connection.config.id}:$sessionId:$blockId:$expected:${image.offset}:${image.index}"
 
     /**
      * An image's bytes, fetched from the host on first use, or null when the conversation no
      * longer has it. Throws when the host couldn't be asked, which is worth trying again.
      */
-    suspend fun image(image: ChatImage): ByteArray? {
-        val key = imageKey(image)
+    suspend fun image(image: ChatImage, expected: Conversation): ByteArray? {
+        if (state.value.conversation != expected) return null
+        val key = imageKey(image, expected)
         imageBytes.get(key)?.let { return it }
-        val bytes = connection.readTranscriptImage(sessionId, blockId, image) ?: return null
+        val bytes = connection.readTranscriptImage(sessionId, blockId, image, expected) ?: return null
+        if (state.value.conversation != expected) return null
         imageBytes.put(key, bytes)
         return bytes
     }
 
     /** Every image in the conversation, newest first, or null when the host's compy.lua predates images. */
-    suspend fun allImages(): List<ChatImage>? = connection.listTranscriptImages(sessionId, blockId)?.asReversed()
+    suspend fun allImages(expected: Conversation): List<ChatImage>? {
+        if (state.value.conversation != expected) return emptyList()
+        val images = connection.listTranscriptImages(sessionId, blockId, expected)
+        return if (state.value.conversation == expected) images?.asReversed() else emptyList()
+    }
 
     /** Reads until cancelled: every [POLL_MS], or sooner after [nudge]. */
-    suspend fun run() {
+    suspend fun run(onChecked: () -> Unit = {}) {
+        poll(reopening = true)
+        onChecked()
         while (true) {
-            poll()
             withTimeoutOrNull(POLL_MS) { nudges.receive() }
+            poll()
+        }
+    }
+
+    /** Check the pane again after attaching, before delivering a chat draft or its files. */
+    internal suspend fun verify(expected: Conversation) {
+        poll()
+        val current = state.value
+        if (current.status != Status.Live || current.conversation != expected) {
+            throw RexError("chat_changed", "Couldn't verify the same conversation. Check the pane before sending again.", 0)
         }
     }
 
@@ -112,26 +134,36 @@ class TranscriptFeed(
         nudges.trySend(Unit)
     }
 
-    private suspend fun poll() = lock.withLock {
+    private suspend fun poll(reopening: Boolean = false) = lock.withLock {
+        // Preserve pagination privately, but never show cached messages on a failed reopen.
+        if (reopening) _state.value = State()
         // Twice at most: a read that finds a new session starts over from the newest lines.
         repeat(2) {
-            val result = fetch(after = if (session != null) stop else null) ?: return@withLock
-            val newSession = result["session"].str()
+            val result = fetch(after = if (conversation != null) stop else null) ?: return@withLock
+            val next = result.conversationFor(blockId) ?: return@withLock unverified()
             val chunkStart = result["start"].long() ?: 0L
             // A new session (after /clear), or a transcript that shrank.
-            if (session != null && (newSession != session || chunkStart != stop)) {
+            if (conversation != null && (next != conversation || chunkStart != stop)) {
                 reset()
                 return@repeat
             }
-            val fresh = session == null
-            session = newSession
-            if (fresh) start = chunkStart
+            val fresh = conversation == null
+            if (fresh) {
+                parser = transcriptParser(next.agent)
+                if (parser == null) {
+                    _state.value = State(status = Status.Unsupported(next.agent), agent = next.agent)
+                    return@withLock
+                }
+                conversation = next
+                start = chunkStart
+            }
             stop = result["stop"].long() ?: stop
             val entries = parse(result, chunkStart)
+            if (!fresh && entries.isEmpty() && state.value.status == Status.Live) return@withLock
             val all = if (fresh) entries else raw + entries
             if (all.size > MAX_ENTRIES) trimmed = true
             raw = all.takeLast(MAX_ENTRIES)
-            publish(Status.Live)
+            publish(result)
             return@withLock
         }
     }
@@ -143,8 +175,8 @@ class TranscriptFeed(
         _state.update { it.copy(loadingOlder = true) }
         try {
             val result = fetch(before = start) ?: return@withLock
-            if (result["session"].str() != session) {
-                failed("The conversation changed. Refreshing…")
+            if (result.conversationFor(blockId) != conversation) {
+                unverified()
                 nudge()
                 return@withLock
             }
@@ -161,7 +193,7 @@ class TranscriptFeed(
                 if (older.size > room) trimmed = true
                 raw = older.takeLast(room) + raw
             }
-            publish(Status.Live)
+            publish(result)
         } finally {
             _state.update { it.copy(loadingOlder = false) }
         }
@@ -179,7 +211,9 @@ class TranscriptFeed(
     }
 
     private fun reset() {
-        session = null
+        conversation = null
+        parser = null
+        _state.value = State()
         start = 0
         stop = 0
         raw = emptyList()
@@ -193,9 +227,15 @@ class TranscriptFeed(
         }
     }
 
-    private fun publish(status: Status) {
+    private fun publish(result: JsonObject) {
         if (start > 0 && raw.size == MAX_ENTRIES) trimmed = true
-        _state.update { it.copy(status = status, entries = joinResults(raw), hasOlder = start > 0 && !trimmed, trimmed = trimmed) }
+        _state.value = State(status = Status.Live, conversation = conversation, agent = conversation?.agent,
+            hostVersion = result["version"].int(), entries = joinResults(raw), hasOlder = start > 0 && !trimmed, trimmed = trimmed)
+    }
+
+    private fun unverified() {
+        reset()
+        _state.value = State(status = Status.Unverified)
     }
 
     /** One read. Returns null, after setting the status, when there is nothing to show. */
@@ -208,20 +248,16 @@ class TranscriptFeed(
             return if (e.code == "not_found") notInstalled() else failed(e.message ?: "Couldn't read the conversation")
         }
         if (result == null) return failed("The host sent no conversation")
+        if ((result["version"].int() ?: 0) < VERIFIED_VERSION) {
+            reset()
+            _state.value = State(status = Status.Outdated)
+            return null
+        }
         if ((result["available"] as? JsonPrimitive)?.booleanOrNull != true) {
             reset()
-            // An older compy.lua knows fewer agents, so "no agent" from it may only mean "none I know".
-            val old = (result["version"].int() ?: 0) < COMPY_LUA_VERSION
-            _state.value = State(status = if (old) Status.Outdated else Status.NoAgent)
+            _state.value = State(status = if (result["reason"].str() == "no_session") Status.Unverified else Status.NoAgent)
             return null
         }
-        val agent = result["agent"].str().orEmpty()
-        if (parser == null || _state.value.agent != agent) parser = transcriptParser(agent)
-        if (parser == null) {
-            _state.value = State(status = Status.Unsupported(agent), agent = agent)
-            return null
-        }
-        _state.update { it.copy(agent = agent, hostVersion = result["version"].int()) }
         return result
     }
 
@@ -239,9 +275,17 @@ class TranscriptFeed(
 
     companion object {
         /** The version of compy.lua this app carries, which knows Claude Code, Codex, Pi and Rip. */
-        const val COMPY_LUA_VERSION = 4
+        const val COMPY_LUA_VERSION = 5
+        internal const val VERIFIED_VERSION = 5
         private const val POLL_MS = 1_500L
         private const val MAX_ENTRIES = 4_000
         private const val IMAGE_CACHE_BYTES = 16 * 1024 * 1024
     }
+}
+
+internal fun JsonObject.conversationFor(blockId: String): TranscriptFeed.Conversation? {
+    if ((this["version"].int() ?: 0) < TranscriptFeed.VERIFIED_VERSION || this["block_id"].str() != blockId) return null
+    val agent = this["agent"].str()?.takeIf { it.isNotBlank() } ?: return null
+    val id = this["session"].str()?.takeIf { it.isNotBlank() } ?: return null
+    return TranscriptFeed.Conversation(agent, id)
 }

@@ -77,6 +77,20 @@ class ChatSendTest {
         assertEquals("other", drafts.reply("other", "pane"))
     }
 
+    @Test fun quotesDoNotFollowAReusedPaneIntoAnotherChat() = runBlocking {
+        val drafts = PaneDrafts()
+        val previous = dev.compy.rex.agent.TranscriptFeed.Conversation("rip", "first")
+        val next = previous.copy(id = "second")
+        drafts.setReply("host", "pane", "old quote", previous)
+        assertEquals(null, drafts.reply("host", "pane", next))
+        drafts.field("host", "pane", previous).setTextAndPlaceCursorAtEnd("unfinished")
+        assertTrue(drafts.field("host", "pane", next).text.isEmpty())
+        drafts.field("host", "pane", next).setTextAndPlaceCursorAtEnd("new reply")
+        assertTrue(drafts.sendChat("host", "pane", false, next) { it == "new reply" })
+        assertEquals("unfinished", drafts.field("host", "pane", previous).text.toString())
+        assertEquals("old quote", drafts.reply("host", "pane", previous))
+    }
+
     @Test
     fun aBlankChatCanOnlySendWithAttachments() = runBlocking {
         assertFalse(drafts.sendChat("host", "pane", attached = false) { error("empty send") })

@@ -101,17 +101,20 @@ private sealed interface Loaded {
     data class Ready(val bitmap: ImageBitmap) : Loaded
 }
 
+internal val LocalConversation = androidx.compose.runtime.staticCompositionLocalOf<TranscriptFeed.Conversation?> { null }
+
 /** Loads an image. Raising [attempt] tries again after a failure. */
 @Composable
 private fun rememberImage(feed: TranscriptFeed, image: ChatImage, maxSide: Int, attempt: Int = 0): Loaded {
-    val key = feed.imageKey(image)
+    val expected = LocalConversation.current ?: return Loaded.Missing
+    val key = feed.imageKey(image, expected)
     fun cached(): Loaded = if (maxSide == THUMB_SIDE) thumbnails.get(key)?.let { Loaded.Ready(it) } ?: Loaded.Loading else Loaded.Loading
     val loaded by produceState(initialValue = cached(), key, maxSide, attempt) {
         // The state outlives a change of image, so start from what this one has.
         value = cached()
         if (value is Loaded.Ready) return@produceState
         value = try {
-            val bytes = withContext(Dispatchers.IO) { feed.image(image) }
+            val bytes = withContext(Dispatchers.IO) { feed.image(image, expected) }
             val bitmap = bytes?.let { withContext(Dispatchers.IO) { decode(it, maxSide) } }
             if (bitmap != null && maxSide == THUMB_SIDE) thumbnails.put(key, bitmap)
             when {
@@ -244,11 +247,12 @@ internal fun ChatImageGallery(feed: TranscriptFeed, onOpen: (ChatImage) -> Unit,
     var images by remember { mutableStateOf<List<ChatImage>?>(null) }
     var unsupported by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(feed) {
+    val expected = LocalConversation.current ?: return
+    LaunchedEffect(feed, expected) {
         // The composer or search field is still underneath this overlay.
         focus.clearFocus()
         try {
-            val found = feed.allImages()
+            val found = feed.allImages(expected)
             if (found == null) unsupported = true else images = found
         } catch (e: Exception) {
             failed = e.message ?: "Couldn't list the images"

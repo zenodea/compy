@@ -3,6 +3,7 @@ package dev.compy.ui.chat
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import dev.compy.rex.ProgramStatus
 import dev.compy.rex.replyIdentity
@@ -158,8 +159,26 @@ fun AgentChat(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // Only while the app is visible: alerts keep the connection open in the background, and the
     // feed would go on asking the host for new lines every second and a half.
-    LaunchedEffect(feed, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { feed.run() } }
-    val state by feed.state.collectAsState()
+    var checked by remember(feed, lifecycle) { mutableStateOf(false) }
+    LaunchedEffect(feed, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            try { feed.run { checked = true } } finally { checked = false }
+        }
+    }
+    val state = key(feed) { feed.state.collectAsState().value }
+    val visible = if (checked) state else TranscriptFeed.State()
+    key(feed, visible.conversation) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalConversation provides visible.conversation) {
+            AgentConversation(controller, blockId, feed, visible, onShowTerminal, modifier)
+        }
+    }
+}
+
+@Composable
+private fun AgentConversation(
+    controller: WorkspaceController, blockId: String, feed: TranscriptFeed, state: TranscriptFeed.State,
+    onShowTerminal: () -> Unit, modifier: Modifier,
+) {
     val statuses by controller.connection.statuses.collectAsStateWithLifecycle()
     val status = statuses[blockId]
     val scheme = MaterialTheme.colorScheme
@@ -168,7 +187,7 @@ fun AgentChat(
     var viewing by remember(blockId) { mutableStateOf<ChatImage?>(null) }
     var gallery by rememberSaveable(blockId) { mutableStateOf(false) }
     var searching by rememberSaveable(blockId) { mutableStateOf(false) }
-    val live = state.status == TranscriptFeed.Status.Live || state.status is TranscriptFeed.Status.Failed
+    val live = state.conversation != null
     Box(
         modifier
             .background(scheme.surface)
@@ -183,10 +202,20 @@ fun AgentChat(
             TranscriptFeed.Status.NoAgent -> Centered(Modifier.weight(1f)) {
                 Explain("No agent Compy can read is running in this pane.", onShowTerminal)
             }
+            TranscriptFeed.Status.Unverified -> Centered(Modifier.weight(1f)) {
+                Explain("Can't match a conversation to this pane yet. Compy will keep checking.", onShowTerminal)
+            }
             is TranscriptFeed.Status.Unsupported -> Centered(Modifier.weight(1f)) {
                 Explain("Compy can't read ${s.agent} conversations yet.", onShowTerminal)
             }
             TranscriptFeed.Status.Live, is TranscriptFeed.Status.Failed -> {
+                val conversation = state.conversation
+                if (conversation == null) {
+                    Centered(Modifier.weight(1f)) {
+                        Explain((s as? TranscriptFeed.Status.Failed)?.message ?: "Waiting for this conversation", onShowTerminal)
+                    }
+                    return@Column
+                }
                 if (s is TranscriptFeed.Status.Failed) Banner(s.message)
                 ChatBody(
                     entries = state.entries,
@@ -199,9 +228,9 @@ fun AgentChat(
                     onCloseSearch = { searching = false },
                     onSearch = { searching = true },
                     onGallery = { gallery = true },
-                    reading = controller.chatReading(blockId),
+                    reading = controller.chatReading(blockId, conversation),
                     onQuote = if (status?.isBlocked == true) null else { quote ->
-                        controller.app.drafts.setReply(controller.connection.config.id, blockId, quote)
+                        controller.app.drafts.setReply(controller.connection.config.id, blockId, quote, conversation)
                         composerFocus.requestFocus()
                     },
                     modifier = Modifier.weight(1f),
@@ -212,7 +241,7 @@ fun AgentChat(
                         // Escape interrupts the running agent.
                         status?.isWorking == true -> WorkingLine(status.message) { controller.sendKey(RexKey("escape"), blockId) }
                     }
-                    if (status?.isBlocked != true) Composer(controller, blockId, feed, composerFocus, state.entries)
+                    if (status?.isBlocked != true) Composer(controller, blockId, feed, conversation, composerFocus, state.entries)
                 }
             }
         }
@@ -749,25 +778,26 @@ private fun Expandable(
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun Composer(controller: WorkspaceController, blockId: String, feed: TranscriptFeed, focus: FocusRequester, entries: List<ChatEntry>) {
+private fun Composer(controller: WorkspaceController, blockId: String, feed: TranscriptFeed,
+                     conversation: TranscriptFeed.Conversation, focus: FocusRequester, entries: List<ChatEntry>) {
     val drafts = controller.app.drafts
     androidx.compose.runtime.DisposableEffect(controller, blockId) {
         onDispose { if (controller.chatInput == blockId) controller.chatInput = null }
     }
     val serverId = controller.connection.config.id
-    val text = drafts.field(serverId, blockId)
+    val text = drafts.field(serverId, blockId, conversation)
     val sending = drafts.sending(serverId, blockId)
     val scheme = MaterialTheme.colorScheme
     val inserter = controller.insert
     // Photos and files wait here, already on their way, until the message goes. They stay when
     // the chat closes, since the person may still be writing.
-    val tray = remember(inserter, blockId) { inserter?.tray(blockId) }
+    val target = InsertTarget(blockId, conversation)
+    val tray = remember(inserter, target) { inserter?.tray(target) }
     val attached = tray?.items?.isNotEmpty() == true
-    val target = InsertTarget(blockId, toMessage = true)
     Column(Modifier.fillMaxWidth()) {
-        val reply = drafts.reply(serverId, blockId)
+        val reply = drafts.reply(serverId, blockId, conversation)
         reply?.let {
-            ReplyPreview(it, Modifier.padding(horizontal = 8.dp)) { drafts.setReply(serverId, blockId, null) }
+            ReplyPreview(it, Modifier.padding(horizontal = 8.dp)) { drafts.setReply(serverId, blockId, null, conversation) }
         }
         val prefix = if (reply == null && text.text.startsWith('/')) text.text.toString() else ""
         val commands = remember(entries, prefix) { recentCommands(entries, prefix) }
@@ -815,8 +845,8 @@ private fun Composer(controller: WorkspaceController, blockId: String, feed: Tra
                 onClick = {
                     // Searching, locking or leaving the pane must not cancel a paste halfway through.
                     controller.app.scope.launch(Dispatchers.Main.immediate) {
-                        val sent = drafts.sendChat(serverId, blockId, attached = !tray?.items.isNullOrEmpty()) { message ->
-                            sendComposedMessage(controller, blockId, tray, message, enter = true)
+                        val sent = drafts.sendChat(serverId, blockId, attached = !tray?.items.isNullOrEmpty(), conversation = conversation) { message ->
+                            sendComposedMessage(controller, blockId, tray, message, enter = true) { feed.verify(conversation) }
                         }
                         if (sent) feed.nudge()
                     }
@@ -909,7 +939,7 @@ private fun SetupNeeded(controller: WorkspaceController, blockId: String, update
         Text(if (update) "Update chat on this host" else "Set up chat on this host", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
         Text(
             if (update) {
-                "The computer running Rex has an older compy.lua, which doesn't know the agent in this pane. Chat now reads Claude Code, Codex, Pi and Rip."
+                "Update the Rex helper so Compy can verify which conversation belongs to this pane. Older versions can show another chat from the same folder."
             } else {
                 "Compy reads an agent's conversation through a small Rex action, which the computer running Rex has to load."
             },

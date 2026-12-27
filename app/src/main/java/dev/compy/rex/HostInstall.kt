@@ -156,8 +156,9 @@ class HostInstall(
     private suspend fun verify(sessionId: String, blockId: String): String? {
         repeat(VERIFY_TRIES) {
             try {
-                connection.readTranscript(sessionId, blockId)
-                return null
+                val reply = connection.readTranscript(sessionId, blockId)
+                if (reply != null && reply["block_id"].str() == blockId &&
+                    (reply["version"].int() ?: 0) >= dev.compy.rex.agent.TranscriptFeed.VERIFIED_VERSION) return null
             } catch (e: RexError) {
                 if (e.code != "not_found") return null
             }

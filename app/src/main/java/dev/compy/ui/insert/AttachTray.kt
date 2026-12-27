@@ -199,7 +199,7 @@ class AttachmentTray internal constructor(
      * Returns once every path is typed, so the message can follow. Throws a [RexError] meant for
      * people when one couldn't be sent, leaving it and those after it in the tray.
      */
-    suspend fun deliver() {
+    suspend fun deliver(verifyConversation: suspend () -> Unit) {
         if (items.isEmpty()) return
         delivering = true
         try {
@@ -208,6 +208,7 @@ class AttachmentTray internal constructor(
                 (item.state as? Attachment.State.Failed)?.let { throw RexError("upload_failed", it.message, 0) }
                 val held = item.held
                 if (held != null && held.isAlive) {
+                    verifyConversation()
                     try {
                         held.finish()
                     } catch (e: RexError) {
@@ -218,7 +219,7 @@ class AttachmentTray internal constructor(
                     }
                 } else {
                     held?.cancel()
-                    sendWhole(item)
+                    sendWhole(item, verifyConversation)
                 }
                 item.temp?.delete()
                 items.remove(item)
@@ -229,14 +230,14 @@ class AttachmentTray internal constructor(
         }
     }
 
-    private suspend fun sendWhole(item: Attachment) {
+    private suspend fun sendWhole(item: Attachment, verifyConversation: suspend () -> Unit) {
         item.state = Attachment.State.Sending
         item.sent = 0
         try {
             val files = uploadFiles(context, listOf(item.uri), shrink())
             item.total = files.sumOf { it.size }
             val progress = ProgressThrottle { item.sent = it }
-            connection.upload(sessionId, blockId, files) { sent, _ -> progress.offer(sent) }
+            connection.upload(sessionId, blockId, files, beforeFinish = verifyConversation) { sent, _ -> progress.offer(sent) }
         } catch (e: CancellationException) {
             item.state = Attachment.State.Later
             throw e
@@ -265,6 +266,7 @@ internal suspend fun sendComposedMessage(
     tray: AttachmentTray?,
     text: String,
     enter: Boolean,
+    verifyConversation: suspend () -> Unit,
 ): Boolean {
     val connection = controller.connection
     try {
@@ -272,15 +274,16 @@ internal suspend fun sendComposedMessage(
         val attachments = tray?.items?.toList().orEmpty()
         if (text.isEmpty() && attachments.isEmpty()) return false
         // Keep the same connection and pane reservation from the first file through Enter.
-        connection.sendMessage(controller.sessionId, blockId, text, enter) {
+        connection.sendMessage(controller.sessionId, blockId, text, enter, beforeEnter = verifyConversation) {
             // Attaching to the session can suspend. Never send a different set of files or a bare Enter.
             if (tray?.items?.toList().orEmpty() != attachments) {
                 throw RexError("attachments_changed", "Attachments changed. Check your message and send again.", 0)
             }
             if (tray != null && attachments.isNotEmpty()) {
-                tray.deliver()
+                tray.deliver(verifyConversation)
                 delay(PATHS_SETTLE_MS)
             }
+            if (text.isNotEmpty()) verifyConversation()
         }
     } catch (e: TimeoutCancellationException) {
         controller.showMessage("The server took too long to answer. Check the pane before trying again.")
