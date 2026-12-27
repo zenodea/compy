@@ -1,0 +1,1 @@
+Update the host helper to version 5 when prompted in chat. Compy verifies conversations before showing or sending messages and keeps drafts, quotes and attachments with their original chat. Swipe left to close a window with Undo or right to pin it. Multi-select keeps app icons and live status visible. Terminal shortcuts now fade in and out in sequence.
