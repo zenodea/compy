@@ -1409,6 +1409,7 @@ fun TerminalPane(
                     end = if (resizeCorner) 36.dp else 0.dp,
                     bottom = if (type == WindowType.Web) (fontSize * 1.6f).dp else 0.dp,
                 ),
+                showQuickKeys = !scrolledUp && !leaving,
             )
         }
         // While looking back through history, one tap returns to the newest line.

@@ -8,6 +8,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -213,7 +215,10 @@ private fun PageMarker(pager: PagerState, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun PaneButtons(controller: WorkspaceController, blockId: String, keyboardVisible: Boolean, modifier: Modifier) {
+internal fun PaneButtons(
+    controller: WorkspaceController, blockId: String, keyboardVisible: Boolean, modifier: Modifier,
+    showQuickKeys: Boolean,
+) {
     val bit = RexKey.SUPER
     val active = controller.stickyMods and bit != 0
     val scheme = MaterialTheme.colorScheme
@@ -223,7 +228,8 @@ internal fun PaneButtons(controller: WorkspaceController, blockId: String, keybo
         Motion.effects(),
         label = "command",
     )
-    Row(modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+    Row(modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Bottom) {
         RoundButton(
             Icons.Rounded.KeyboardCommandKey, "Commands", size = 36.dp,
             tint = if (active) scheme.onPrimary else scheme.onSecondaryContainer,
@@ -238,13 +244,31 @@ internal fun PaneButtons(controller: WorkspaceController, blockId: String, keybo
                 controller.paletteOpen = true
             }
         }
-        RoundButton(
-            if (keyboardVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
-            if (keyboardVisible) "Hide keyboard" else "Show keyboard",
-            size = 36.dp, tint = scheme.onSecondaryContainer,
-            containerColor = scheme.secondaryContainer.copy(alpha = 0.92f),
-        ) {
-            controller.view(blockId)?.let { if (keyboardVisible) it.hideKeyboard() else it.showKeyboard() }
+        BoxWithConstraints {
+            // Leave room above the stack for the chat toggle and pane handles on short splits.
+            val showStack = showQuickKeys && !keyboardVisible && maxHeight >= 228.dp
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (showStack) {
+                    @Composable fun quickKey(icon: ImageVector, label: String, key: RexKey) {
+                        RoundButton(icon, label, size = 36.dp, tint = scheme.onSecondaryContainer,
+                            containerColor = scheme.secondaryContainer.copy(alpha = 0.92f)) {
+                            haptics.key()
+                            controller.sendKey(key, blockId)
+                        }
+                    }
+                    quickKey(Icons.Rounded.ArrowUpward, "Up arrow", RexKey.UP)
+                    quickKey(Icons.Rounded.ArrowDownward, "Down arrow", RexKey.DOWN)
+                    quickKey(Icons.AutoMirrored.Rounded.KeyboardReturn, "Enter", RexKey.ENTER)
+                }
+                RoundButton(
+                    if (keyboardVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
+                    if (keyboardVisible) "Hide keyboard" else "Show keyboard",
+                    size = 36.dp, tint = scheme.onSecondaryContainer,
+                    containerColor = scheme.secondaryContainer.copy(alpha = 0.92f),
+                ) {
+                    controller.view(blockId)?.let { if (keyboardVisible) it.hideKeyboard() else it.showKeyboard() }
+                }
+            }
         }
     }
 }
