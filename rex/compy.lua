@@ -15,7 +15,7 @@
 -- decides the file, and callers can't name one.
 
 local terminal = "com.superlogical.terminal"
-local VERSION = 4
+local VERSION = 5
 local DEFAULT_BYTES = 256 * 1024
 local MAX_BYTES = 1024 * 1024
 -- A line still longer than this after its blobs are taken out is left out.
@@ -81,32 +81,30 @@ local function run(argv)
   return lines
 end
 
--- A file matching `pattern` that process `pid` holds open, from lsof, or from /proc where
--- there is no lsof.
+-- Only a single transcript open for writing identifies a conversation. An agent
+-- may also read other sessions, and can switch sessions without changing PID.
 local function open_file(pid, pattern)
-  pid = tonumber(pid)
-  if not pid then return nil end
-  for _, line in ipairs(run{ "lsof", "-p", string.format("%d", pid), "-Fn" }) do
-    local path = line:match("^n(/.*)$")
-    if path and path:match(pattern) then return path end
+  pid = string.format("%d", pid)
+  local lines = run{ "lsof", "-nP", "-p", pid, "-Ffan" }
+  local proc = #lines == 0
+  if proc then lines = run{ "ls", "-l", "/proc/" .. pid .. "/fd" } end
+  local path, writable
+  for _, line in ipairs(lines) do
+    local candidate
+    if proc then
+      candidate = line:match("^l.w.* %-> (/.*)$")
+    elseif line:sub(1, 1) == "f" then
+      writable = false
+    elseif line:sub(1, 1) == "a" then
+      writable = line == "aw" or line == "au"
+    elseif writable then
+      candidate = line:match("^n(/.*)$")
+    end
+    if candidate and candidate:match(pattern) then
+      if path and path ~= candidate then return nil end
+      path = candidate
+    end
   end
-  for _, line in ipairs(run{ "ls", "-l", "/proc/" .. string.format("%d", pid) .. "/fd" }) do
-    local path = line:match(" %-> (/.*)$")
-    if path and path:match(pattern) then return path end
-  end
-  return nil
-end
-
--- Finding a transcript can mean asking the system, which is too slow to do for every read.
--- An answer is kept for a few seconds, which is also how soon a new session is noticed.
-local found, FOUND_SECONDS = {}, 4
-
-local function remembered(key, find)
-  local now = os.time()
-  local hit = found[key]
-  if hit and now - hit.at < FOUND_SECONDS then return hit.path end
-  local path = find()
-  found[key] = { path = path, at = now }
   return path
 end
 
@@ -172,70 +170,29 @@ locators.claude = function(fg, home)
   if not text then return nil end
   local ok, session = pcall(rex.json.decode, text)
   if not ok or type(session) ~= "table" or type(session.sessionId) ~= "string" then return nil end
-  local cwd = session.cwd or fg.cwd or ""
+  if session.pid and tonumber(session.pid) ~= fg.pid then return nil end
+  local cwd = session.cwd or fg.cwd
+  if type(cwd) ~= "string" or cwd == "" or not session.sessionId:match("^[%w_%-]+$") then return nil end
   return dir .. "/projects/" .. claude_project(cwd) .. "/" .. session.sessionId .. ".jsonl", session.sessionId
 end
 
--- Codex: <home>/sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl. Nothing names a
--- process's session, so it is the rollout file the process holds open, or failing that the
--- newest one that was started in the pane's folder.
-locators.codex = function(fg, home)
-  local dir = os.getenv("CODEX_HOME") or (home .. "/.codex")
-  local path = remembered("codex:" .. tostring(fg.pid), function()
-    local held = open_file(fg.pid, "/rollout%-[^/]*%.jsonl$")
-    if held then return held end
-    local cwd = fg.cwd
-    if type(cwd) ~= "string" or cwd == "" then return nil end
-    -- As it is written in the file: JSON escapes backslashes and quotes.
-    local needle = '"cwd":"' .. cwd:gsub("\\", "\\\\"):gsub('"', '\\"') .. '"'
-    local newest = "ls -t " .. quote(dir) .. "/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 12"
-    for _, candidate in ipairs(run{ "sh", "-c", newest }) do
-      local f = io.open(candidate, "rb")
-      if f then
-        local head = f:read(16384) or ""
-        f:close()
-        if head:find(needle, 1, true) then return candidate end
-      end
-    end
-    return nil
-  end)
-  return path, path and base(path)
+-- Pi and Codex have no PID file. Never fall back to the newest conversation
+-- in the folder: another pane can be running there.
+locators.codex = function(fg)
+  return open_file(fg.pid, "/rollout%-[^/]*%.jsonl$")
 end
 
-local function session_folder(dir, cwd)
-  return dir .. "/--" .. (cwd:gsub("^[/\\]", ""):gsub("[/\\:]", "-")) .. "--"
+locators.pi = function(fg)
+  return open_file(fg.pid, "/sessions/%-%-[^/]*%-%-/[^/]*%.jsonl$")
 end
 
--- Rip writes a .pid beside its active transcript. Never guess by recency: two panes
--- in the same project can have different conversations.
-locators.rip = function(fg, home)
-  if not tonumber(fg.pid) or type(fg.cwd) ~= "string" or fg.cwd == "" then return nil end
-  local folder = session_folder(home .. "/.rip/sessions", fg.cwd)
-  local path = remembered("rip:" .. tostring(fg.pid) .. ":" .. folder, function()
-    for _, name in ipairs(run{ "ls", "-1", folder }) do
-      local stem = name:match("^([%w_%.%-]+)%.pid$")
-      if stem and tonumber(read_file(folder .. "/" .. name)) == tonumber(fg.pid) then
-        return folder .. "/" .. stem .. ".jsonl"
-      end
-    end
-  end)
-  return path, path and base(path)
-end
-
--- Pi: <home>/sessions/--<the folder, with - for each / and :>--/<time>_<id>.jsonl. The
--- session a pane is in is the newest file of its folder.
-locators.pi = function(fg, home)
-  local dir = (os.getenv("PI_CODING_AGENT_DIR") or (home .. "/.pi/agent")) .. "/sessions"
-  local path = remembered("pi:" .. tostring(fg.pid), function()
-    local held = open_file(fg.pid, "/sessions/%-%-[^/]*%-%-/[^/]*%.jsonl$")
-    if held then return held end
-    local cwd = fg.cwd
-    if type(cwd) ~= "string" or cwd == "" then return nil end
-    local folder = session_folder(dir, cwd)
-    local newest = run{ "sh", "-c", "ls -t " .. quote(folder) .. " 2>/dev/null | grep '\\.jsonl$' | head -n 1" }[1]
-    return newest and (folder .. "/" .. newest) or nil
-  end)
-  return path, path and base(path)
+-- Rip locks its transcript and tries to write a .pid beside it. The marker
+-- alone can outlive a crash and match a new process that reused the PID.
+locators.rip = function(fg)
+  local path = open_file(fg.pid, "/%.rip/sessions/%-%-[^/]*%-%-/[^/]*%.jsonl$")
+  local owner = path and read_file(path:gsub("%.jsonl$", ".pid"))
+  if owner and tonumber(owner) ~= fg.pid then return nil end
+  return path
 end
 
 -- A line with its long base64 blobs replaced by where they are: the line's
@@ -335,20 +292,41 @@ local function backward(f, stop, budget)
   end
 end
 
+-- Pi, Rip and Codex give the session an ID in the first line. Don't read an
+-- unbounded line (or include arbitrary message text) to identify the file.
+local function header_id(f)
+  local line = (f:read(16384) or ""):match("^([^\n]+)\n")
+  f:seek("set", 0)
+  if not line then return nil end
+  local ok, header = pcall(rex.json.decode, line)
+  if not ok or type(header) ~= "table" then return nil end
+  local record
+  if header.type == "session" then record = header end
+  if header.type == "session_meta" then record = header.payload end
+  local id = type(record) == "table" and record.id
+  if type(id) == "string" and #id <= 128 and id:match("^[%w_%.%-]+$") then return id end
+end
+
 -- The transcript of the agent in the pane: the open file, or a result saying why not.
-local function open_transcript()
+local function open_transcript(ctx)
+  local info = { version = VERSION, block_id = ctx.block_id, available = false, session = "" }
+  -- rex.block.call targets the block in this action's context, not the focused pane.
+  if not ctx.block_id or ctx.block_id == "" then info.reason = "no_block"; return nil, info end
   local p = rex.block.call(terminal, "process", {})
   local fg = p and p.foreground
-  if not fg then return nil, { version = VERSION, available = false, reason = "no_process" } end
-  local agent = agent_of(fg)
-  if not agent then return nil, { version = VERSION, available = false, reason = "no_agent" } end
-  local path, session = locators[agent](fg, p.home or os.getenv("HOME") or "")
+  if not fg or type(fg.pid) ~= "number" or fg.pid <= 0 then info.reason = "no_process"; return nil, info end
+  info.agent = agent_of(fg)
+  if not info.agent then info.reason = "no_agent"; return nil, info end
+  local path, session = locators[info.agent](fg, p.home or os.getenv("HOME") or "")
   local f = path and io.open(path, "rb")
-  return f, { version = VERSION, available = true, agent = agent, session = session or base(path) or "" }
+  if not f and not session then info.reason = "no_session"; return nil, info end
+  -- Custom names can recur in other folders, or be reused for a new session.
+  info.available, info.session = true, path .. "#" .. (session or header_id(f) or "")
+  return f, info
 end
 
 local function transcript(ctx, args)
-  local f, info = open_transcript()
+  local f, info = open_transcript(ctx)
   if not info.available then return info end
   -- A new session has no transcript until its first message.
   if not f then
@@ -389,19 +367,20 @@ end
 
 -- One part of an image (or other blob) that compy_transcript left out, as base64.
 local function image(ctx, args)
-  local f, info = open_transcript()
-  if not f then return { available = false } end
+  local f, info = open_transcript(ctx)
+  if not f then info.available = false; return info end
   local data = blob_at(f, tonumber(args.offset) or 0, tonumber(args.index) or 1)
   f:close()
-  if not data then return { available = false } end
+  if not data then info.available = false; return info end
   local from = math.max(0, tonumber(args.from) or 0)
   local part = data:sub(from + 1, from + BLOB_PART)
-  return { available = true, bytes = #data, from = from, data = part, done = from + #part >= #data }
+  info.bytes, info.from, info.data, info.done = #data, from, part, from + #part >= #data
+  return info
 end
 
 -- Every image in the transcript, newest last: where each is and how big.
 local function images(ctx, args)
-  local f, info = open_transcript()
+  local f, info = open_transcript(ctx)
   if not f then
     info.images = {}
     return info

@@ -1,0 +1,107 @@
+-- Run from the repository root with `lua scripts/test-compy.lua` (or luajit).
+-- Simulate Rex, the agent's file descriptors and a shared project, never a real home.
+local actions, files = {}, {}
+local ctx = { block_id = "block:selected" }
+local fg = { name = "rip", pid = 42, cwd = "/work" }
+local lsof, proc, names, newest = "", "", "", ""
+local claude = { pid = 42, sessionId = "session-42" }
+rex = {
+  action = function(action) actions[action.name] = action.run end,
+  block = { call = function() return { foreground = fg, home = "/home" } end },
+  json = { decode = function(line)
+    if line == "metadata" then return claude end
+    return { type = "session", id = line:match('^%{"type":"session","id":"(.-)"%}$') }
+  end },
+  exec = function(argv)
+    if argv[1] == "lsof" and argv[4] == "42" then return { stdout = lsof } end
+    if argv[3] == "/proc/42/fd" then return { stdout = proc } end
+    if argv[2] == "-1" then return { stdout = names } end
+    if argv[1] == "sh" then return { stdout = newest } end
+  end,
+}
+dofile("rex/compy.lua")
+os.getenv = function() return nil end
+io.open = function(path)
+  if not files[path] then return nil end
+  local f = assert(io.tmpfile())
+  f:write(files[path])
+  f:seek("set", 0)
+  return f
+end
+
+local function read(expected, action)
+  local r = actions[action or "compy_transcript"](ctx, { offset = 0, index = 1 })
+  assert(r.version == 5 and r.block_id == ctx.block_id and r.agent == fg.name)
+  if expected then
+    assert(r.available and r.session == expected, "expected " .. expected .. ", got " .. tostring(r.session))
+  else
+    assert(not r.available and r.reason == "no_session" and r.session == "")
+    assert(not r.lines and not r.data and not (r.images and r.images[1]))
+  end
+  return r
+end
+
+local rip = "/home/.rip/sessions/--work--/"
+local a, b = rip .. "a.1.jsonl", rip .. "b.jsonl"
+local image = string.rep("A", 240)
+files[a] = '{"type":"image","data":"' .. image .. '"}\n'
+files[b] = "other\n"
+files[rip .. "a.1.pid"], files[rip .. "b.pid"] = "42", "43"
+names = "b.pid\na.1.pid\n"
+-- Even a single matching .pid can be from a crashed process that had this PID.
+read(nil)
+files[rip .. "b.pid"] = "42"
+read(nil)
+read(nil, "compy_images")
+read(nil, "compy_image")
+
+-- Open files disambiguate stale markers. The same process switches immediately.
+local function fd(path) return "f4\nau\nn" .. path .. "\n" end
+lsof = fd(a) .. fd("/home/.rip/subagent-sessions/project/--work--/worker.jsonl")
+assert(read(a .. "#").lines[1]:find("compy_blob"))
+assert(read(a .. "#", "compy_images").images[1].bytes == #image)
+assert(read(a .. "#", "compy_image").data == image)
+lsof = fd(b)
+assert(read(b .. "#").lines[1] == "other")
+lsof = fd(a) .. fd(b)
+read(nil)
+files[rip .. "b.pid"] = "43"
+lsof = fd(b)
+read(nil)
+
+for _, agent in ipairs({ "pi", "codex" }) do
+  fg.name = agent
+  local prefix = agent == "pi" and "/home/.pi/agent/sessions/--work--/" or "/home/.codex/sessions/2026/12/27/rollout-"
+  local mine, other = prefix .. "mine.jsonl", prefix .. "other.jsonl"
+  files[mine], files[other] = "mine\n", '{"cwd":"/work"}\n'
+  newest = agent == "pi" and "other.jsonl" or other
+  lsof = "f5\nar\nn" .. other .. "\n"
+  read(nil)
+  lsof = lsof .. fd(mine)
+  assert(read(mine .. "#").lines[1] == "mine")
+  lsof = lsof .. fd(other)
+  read(nil)
+  lsof, proc = "", "lr-x------ 3 -> " .. other .. "\nl-wx------ 4 -> " .. mine
+  read(mine .. "#")
+  proc = ""
+  read(nil)
+end
+
+-- A custom filename is not a unique session ID, even within one folder.
+fg.name = "pi"
+for _, folder in ipairs({ "work", "other" }) do
+  local path = "/home/.pi/agent/sessions/--" .. folder .. "--/test.jsonl"
+  lsof = fd(path)
+  for _, id in ipairs({ "a.1", "new" }) do
+    files[path] = '{"type":"session","id":"' .. id .. '"}\n'
+    read(path .. "#" .. id)
+  end
+end
+
+fg.name = "claude"
+files["/home/.claude/sessions/42.json"] = "metadata"
+-- Known session, before its first message.
+assert(read("/home/.claude/projects/-work/session-42.jsonl#session-42").size == 0)
+claude.pid = 43
+read(nil)
+assert(actions.compy_transcript({}, {}).reason == "no_block")
