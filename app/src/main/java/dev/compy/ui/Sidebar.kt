@@ -43,6 +43,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.Terminal
@@ -88,6 +92,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import dev.compy.rex.UndoClose
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -165,6 +173,8 @@ fun Sidebar(
     var searching by rememberSaveable { mutableStateOf(false) }
     var creating by rememberSaveable { mutableStateOf(false) }
     var goTo by rememberSaveable { mutableStateOf(false) }
+    var picking by remember { mutableStateOf<WindowKey?>(null) }
+    val list = rememberLazyListState()
     val scheme = MaterialTheme.colorScheme
     if (goTo) GoToAnything(app, onClose = { goTo = false })
     if (creating) {
@@ -193,6 +203,13 @@ fun Sidebar(
             .imePadding()
             .navigationBarsPadding(),
     ) {
+        val start = picking
+        if (start != null) {
+            val connection = connections[start.serverId]
+            if (connection == null) LaunchedEffect(start) { picking = null }
+            else WindowSelection(connection, start, query, onMessage) { picking = null }
+            return@Column
+        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -244,7 +261,6 @@ fun Sidebar(
         val servers = connections.values.toList()
         val activity = if (settings.activityMode) activityData(servers, query) else null
         val tree = if (activity == null) sessionTree(servers, query, onMessage) else emptyList()
-        val list = rememberLazyListState()
         LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(bottom = 8.dp)) {
             if (activity != null) {
                 // Rows keep their identity across groups, so they glide when their status changes.
@@ -329,7 +345,7 @@ fun Sidebar(
                             item(key = rowKey("window", serverId, session.id, window.id)) {
                                 SessionWindowRow(
                                     server.connection, session, view, window, selection, app, onOpened, onMessage,
-                                    rowMotion(moving).sessionSlot(reorder, session.id) { laidOutTop(session.id) },
+                                    onSelect = { picking = it }, modifier = rowMotion(moving).sessionSlot(reorder, session.id) { laidOutTop(session.id) },
                                 )
                             }
                         }
@@ -875,10 +891,74 @@ private fun SessionHeader(
     }
 }
 
-/**
- * One window of a session. Held, it shows the panes in it, each a tap away, and offers to mute,
- * move, rename or close the window, without opening it.
- */
+/** Stay within one session and search filter. Never add newly arrived windows to a selection. */
+@Composable
+private fun WindowSelection(
+    connection: ServerConnection, start: WindowKey, query: String, onMessage: (String) -> Unit, exit: () -> Unit,
+) {
+    BackHandler(onBack = exit)
+    val views by connection.views.collectAsStateWithLifecycle()
+    val state by connection.state.collectAsStateWithLifecycle()
+    val titles by connection.titles.collectAsStateWithLifecycle()
+    val statuses by connection.statuses.collectAsStateWithLifecycle()
+    val folders by connection.folders.collectAsStateWithLifecycle()
+    val sessions by connection.sessions.collectAsStateWithLifecycle()
+    val session = sessions.firstOrNull { it.id == start.sessionId }
+    val windows = views[start.sessionId]?.windows.orEmpty().filter {
+        query.isBlank() || session?.label?.contains(query, true) == true || it.displayTitle(titles).contains(query, true)
+    }
+    var picked by remember(connection, start) { mutableStateOf(setOf(start.windowId)) }
+    val ids = windows.map { it.id }
+    val selected = picked.intersect(ids)
+    LaunchedEffect(ids, state, session == null) {
+        if (state != ConnectionState.Connected || session == null || selected.isEmpty()) exit()
+        else picked = selected
+    }
+    if (state != ConnectionState.Connected || session == null || selected.isEmpty()) return
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalHaptics.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        RoundButton(Icons.Rounded.Close, "Cancel selection", filled = false, size = 48.dp, onClick = exit)
+        Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+            Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium)
+            Text(session.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+        }
+        if (ids.size <= UndoClose.MAX_BATCH && selected.size < ids.size) {
+            RoundButton(Icons.Rounded.SelectAll, "Select all listed windows", filled = false, size = 48.dp) { picked = ids.toSet() }
+        }
+        val closeLabel = if (selected.size == 1) "Close selected window" else "Close ${selected.size} selected windows"
+        RoundButton(Icons.Rounded.DeleteOutline, closeLabel, size = 48.dp,
+            tint = scheme.error, containerColor = scheme.errorContainer) {
+            exit()
+            haptics.reject()
+            connection.closeWindows(start.sessionId, selected.toList(), onMessage)
+        }
+    }
+    val list = rememberLazyListState((ids.indexOf(start.windowId) - 3).coerceAtLeast(0))
+    LazyColumn(state = list, contentPadding = PaddingValues(bottom = 8.dp)) {
+        items(windows, key = { it.id }) { window ->
+            val checked = window.id in selected
+            WindowRow(
+                title = window.displayTitle(titles), subtitle = windowSubtitle(window, statuses, folders),
+                selected = checked, modifier = Modifier.semantics { this.selected = checked },
+                tile = {
+                    Icon(if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        null, Modifier.size(28.dp), tint = if (checked) scheme.primary else scheme.onSurfaceVariant)
+                },
+                onClick = {
+                    when {
+                        checked && selected.size == 1 -> exit()
+                        checked -> picked = selected - window.id
+                        selected.size >= UndoClose.MAX_BATCH -> onMessage("Select up to ${UndoClose.MAX_BATCH} windows at a time")
+                        else -> picked = selected + window.id
+                    }
+                },
+            )
+        }
+    }
+}
+
+/** Tap the icon to select, the title to open, or hold either for the window and pane menu. */
 @Composable
 private fun SessionWindowRow(
     connection: ServerConnection,
@@ -889,6 +969,7 @@ private fun SessionWindowRow(
     app: AppState,
     onOpened: () -> Unit,
     onMessage: (String) -> Unit,
+    onSelect: (WindowKey) -> Unit,
     modifier: Modifier,
 ) {
     // Read here rather than for the whole list, so a busy agent redraws its own row and nothing else.
@@ -914,7 +995,12 @@ private fun SessionWindowRow(
                 subtitle = windowSubtitle(window, statuses, folders),
                 selected = selected,
                 muted = muted,
-                tile = { WindowTile(window, statuses, programs, attention, unread = key in app.unreadWindows) },
+                tile = {
+                    Box(Modifier.semantics { contentDescription = "Select $title" }
+                        .combinedClickable(onLongClick = { menu = true }, onClick = { onSelect(key) })) {
+                        WindowTile(window, statuses, programs, attention, unread = key in app.unreadWindows)
+                    }
+                },
                 onLongClick = { menu = true },
                 onClick = {
                     app.select(Selection(connection.config.id, session.id), windowId = window.id)
@@ -931,6 +1017,11 @@ private fun SessionWindowRow(
                 onOpened()
             }
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            DropdownMenuItem(
+                text = { Text("Select windows") },
+                leadingIcon = { Icon(Icons.Rounded.SelectAll, null) },
+                onClick = { menu = false; onSelect(key) },
+            )
             ReadMenuItem(app.unreadWindows, key) { menu = false }
             // Kept with the settings: no attention mark, alert, notification or bell from this window.
             DropdownMenuItem(

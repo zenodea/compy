@@ -37,12 +37,12 @@ internal suspend fun offerUndo(
     val result = withTimeoutOrNull(UNDO_SHOWN_MS) {
         snackbars.showSnackbar(closed.text, actionLabel = "Undo", duration = SnackbarDuration.Indefinite)
     }
-    if (result == SnackbarResult.ActionPerformed) undoClose(app, connection, onMessage)
+    if (result == SnackbarResult.ActionPerformed) undoClose(app, connection, onMessage, closed)
 }
 
 /** Reopens what was closed last on [connection], and shows its session if it's another one. */
-internal fun undoClose(app: AppState, connection: ServerConnection, onMessage: (String) -> Unit) {
-    connection.undo.undo(onMessage) { reopened ->
+internal fun undoClose(app: AppState, connection: ServerConnection, onMessage: (String) -> Unit, closed: UndoClose.Closed? = null) {
+    connection.undo.undo(onMessage, closed) { reopened ->
         val selected = app.selection.value
         if (selected?.serverId != connection.config.id || selected.sessionId != reopened.sessionId) {
             app.requestOpen(Selection(connection.config.id, reopened.sessionId))
