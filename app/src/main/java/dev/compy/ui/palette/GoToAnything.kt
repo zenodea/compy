@@ -44,7 +44,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +62,16 @@ import dev.compy.ui.common.Motion
 import dev.compy.ui.common.ProgramTile
 import dev.compy.ui.common.RoundButton
 import dev.compy.ui.common.StatusDot
+
+// At the last result, don't fling the already expanded sheet past its top anchor.
+// Downward gestures at the first result still reach the sheet for dismissal.
+private object ResultsEdge : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        Offset(0f, available.y.coerceAtMost(0f))
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) =
+        Velocity(0f, available.y.coerceAtMost(0f))
+}
 
 /** The places used lately in this run of the app, which Go to Anything puts first. */
 internal val recentPlaces = RecentPlaces()
@@ -156,7 +171,11 @@ fun GoToAnything(app: AppState, onFolder: ((String) -> Unit)? = null, onClose: (
                     RoundButton(Icons.Rounded.Close, "Clear", size = 40.dp, filled = false, tint = scheme.onSurfaceVariant) { query = "" }
                 }
             }
-            LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp)) {
+            LazyColumn(
+                Modifier.weight(1f).nestedScroll(ResultsEdge), state = list,
+                contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
+                overscrollEffect = null,
+            ) {
                 items(shown, key = { it.key }) { place ->
                     PlaceRow(place, statusAll, attentionAll, Modifier.animateItem(fadeInSpec = Motion.enter(Motion.BRISK), placementSpec = Motion.spatialOffset(), fadeOutSpec = Motion.exit(Motion.QUICK))) { pick(place) }
                 }
