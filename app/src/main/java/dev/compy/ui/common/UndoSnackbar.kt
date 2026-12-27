@@ -3,7 +3,12 @@ package dev.compy.ui.common
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.key
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
@@ -18,6 +23,20 @@ import dev.compy.Selection
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.UndoClose
 import kotlinx.coroutines.withTimeoutOrNull
+
+/** A swipe dismisses just this message, never its action or the next message in the queue. */
+@Composable
+internal fun CompySnackbarHost(state: SnackbarHostState, modifier: Modifier = Modifier) {
+    SnackbarHost(state, modifier) { data ->
+        key(data) {
+            SwipeToDismissBox(
+                state = rememberSwipeToDismissBoxState(),
+                backgroundContent = {},
+                onDismiss = { data.dismiss() },
+            ) { Snackbar(data) }
+        }
+    }
+}
 
 /** Long enough to read and reach for, short enough not to sit over the keys. */
 private const val UNDO_SHOWN_MS = 8_000L

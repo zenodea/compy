@@ -38,9 +38,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.material3.Snackbar
+import dev.compy.ui.common.CompySnackbarHost
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
@@ -218,7 +217,7 @@ private fun SavedList(app: AppState, all: List<SavedPane>, onOpen: (String) -> U
                     }
                 }
             }
-            SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { Snackbar(it) }
+            CompySnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
         }
     }
     if (deletingAll) {

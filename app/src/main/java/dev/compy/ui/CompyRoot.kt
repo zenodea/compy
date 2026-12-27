@@ -40,8 +40,7 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
+import dev.compy.ui.common.CompySnackbarHost
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -213,10 +212,10 @@ fun CompyRoot(app: AppState, activity: FragmentActivity) {
             // A download's progress, with a way to stop it, over whichever screen is up, and
             // messages just above it.
             Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().aboveWorkspaceBars(snackbarLift)) {
-                SnackbarHost(snackbars) { Snackbar(it) }
+                CompySnackbarHost(snackbars)
                 DownloadCard(app, Modifier.padding(bottom = 6.dp))
             }
-            SnackbarHost(alertHost, Modifier.align(Alignment.TopCenter).statusBarsPadding()) { Snackbar(it) }
+            CompySnackbarHost(alertHost, Modifier.align(Alignment.TopCenter).statusBarsPadding())
             // A question a Rex action asks, over whichever screen is up. One at a time: the next
             // server's shows once this one is answered.
             var asking: Pair<ServerConnection, ClientPrompt>? = null

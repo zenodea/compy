@@ -35,8 +35,7 @@ import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardCommandKey
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
+import dev.compy.ui.common.CompySnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.FilterChip
@@ -235,7 +234,7 @@ fun KeyBarEditor(app: AppState, onBack: () -> Unit) {
                 }
             }
         }
-        SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { Snackbar(it) }
+        CompySnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
     }
 
     if (customOpen) {
