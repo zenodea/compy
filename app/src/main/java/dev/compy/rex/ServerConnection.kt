@@ -1341,6 +1341,16 @@ class ServerConnection(
         })
     }
 
+    /** Unlike a single close, a selection must never fall back to permanent removal. */
+    internal fun closeWindows(sessionId: String, windowIds: List<String>, onError: (String) -> Unit) {
+        if (windowIds.size !in 1..UndoClose.MAX_BATCH) {
+            onError("Select 1 to ${UndoClose.MAX_BATCH} windows")
+            return
+        }
+        val selected = windowIds.distinct()
+        act(onError) { undo.closeWindows(sessionId, selected) }
+    }
+
     fun focusWindow(sessionId: String, windowId: String, onError: (String) -> Unit = {}, onDone: () -> Unit = {}) = act(onError) { c ->
         ensureAttached(sessionId)
         c.call("session.focus_window", buildJsonObject {

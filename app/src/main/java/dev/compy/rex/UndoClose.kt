@@ -2,7 +2,9 @@ package dev.compy.rex
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,20 +24,16 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
 /**
- * Closing a pane, a window or a session in a way that can be taken back.
- *
- * Rex keeps what a person closed running, out of sight, for about a minute, and brings it back
- * with `client.undo_close`. Only the client that closed it can, and only while that client stays
- * connected. Asking takes revision 20, newer than the 17 Compy's main connection speaks, so a
- * person's closes go through a second, newer connection instead, which stays open until nothing
- * is left to undo.
- * Against an older Rex, closes go the old way and can't be undone.
+ * Rex keeps what a person closed running, out of sight, for about a minute. Only the client
+ * that closed it can undo it, and only while connected. This needs API revision 20, newer than
+ * the main connection speaks. Single closes share a second connection and can fall back to
+ * ordinary closes on older Rex. Each batch needs its own undo stack, and never falls back.
  */
 class UndoClose internal constructor(
     private val connection: ServerConnection,
     private val scope: CoroutineScope,
 ) {
-    /** Something that was closed and can be brought back for a while. [text] says what, for a snackbar. */
+    /** The snackbar returns this same instance, not just the name of what was closed. */
     data class Closed(val serverId: String, val sessionId: String, val text: String)
 
     /** What came back: the server focuses it, and says where it is. */
@@ -48,12 +46,16 @@ class UndoClose internal constructor(
     /** Whether something closed lately can still be brought back. */
     val available: StateFlow<Boolean> = _available.asStateFlow()
 
+    private class Held(val event: Closed, val control: SideControl, val count: Int, val since: Long)
+
+    // Keep Rex's stack and ours in the same order, including concurrent closes and Undo taps.
     private val lock = Mutex()
-    @Volatile private var side: SideControl? = null
-    @Volatile private var unsupported = false
-    private var idleJob: Job? = null
-    /** When each close that can still be undone was made, newest last. */
-    private val held = ArrayDeque<Long>()
+    private val held = mutableListOf<Held>()
+    private val timers = mutableMapOf<SideControl, Job>()
+    private var side: SideControl? = null
+    private var unsupported = false
+    @Volatile private var latest: Closed? = null
+    @Volatile private var stopped = false
 
     /** Closes a pane, or returns false when that can't be undone here and the caller should close it. */
     internal suspend fun closeBlock(sessionId: String, blockId: String): Boolean {
@@ -74,10 +76,12 @@ class UndoClose internal constructor(
         return close(sessionId, "session.destroy", ids(sessionId), windows.flatMap { w -> w.blocks.map { it.id } }, "Session ended")
     }
 
-    private suspend fun close(sessionId: String, method: String, payload: JsonObject, blocks: List<String>, text: String): Boolean {
-        val control = open() ?: return false
+    private suspend fun close(sessionId: String, method: String, payload: JsonObject, blocks: List<String>, text: String): Boolean = lock.withLock {
+        check(!stopped) { "Server removed" }
+        val control = side ?: openSingle() ?: return false
         try {
             control.attach(sessionId)
+            check(!stopped) { "Server removed" }
             control.call(method, JsonObject(payload + ("undoable" to JsonPrimitive(true))))
         } catch (e: RexError) {
             // The second connection dropped: close it the old way rather than not at all.
@@ -85,58 +89,137 @@ class UndoClose internal constructor(
                 forget(control)
                 return false
             }
+            if (control !in timers) forget(control)
             throw e
         }
-        // Rex ends a closed pane's stream at once, though it keeps the pane. If it comes back, it
-        // needs a new stream, not the ended one.
+        // A closed pane's stream ends at once. If it comes back it needs a new stream.
         connection.forgetTerminals(blocks)
-        lock.withLock {
-            held.addLast(now())
-            while (held.size > MAX_HELD) held.removeFirst()
-            refresh()
-            keepOpen(control)
+        if (held.count { it.control === control } >= MAX_BATCH) {
+            held.removeAt(held.indexOfFirst { it.control === control })
         }
-        _closed.tryEmit(Closed(connection.config.id, sessionId, text))
-        return true
+        remember(sessionId, text, control, 1, now())
+        true
     }
 
     /**
-     * Brings back the latest close that can still be undone. [onReopened] runs once the main
-     * connection knows the session again, so showing it doesn't find it missing.
+     * Rex can only pop, not name, a close. A private connection prevents an expired or
+     * missing window from letting Undo spill over into another action.
      */
-    fun undo(onError: (String) -> Unit, onReopened: (Reopened) -> Unit = {}) {
+    internal suspend fun closeWindows(sessionId: String, selected: List<String>) = lock.withLock {
+        check(!stopped) { "Server removed" }
+        require(sessionId.isNotBlank() && selected.size in 1..MAX_BATCH && selected.none { it.isBlank() }) {
+            "Select windows in one session"
+        }
+        check(held.count { it.control !== side } < MAX_BATCH) { "Wait for earlier Undo actions to expire" }
+        val control = open()
+        try {
+            control.attach(sessionId)
+            val view = parseView(control.call("session.view", ids(sessionId)))
+            val windows = view?.windows.orEmpty().associateBy { it.id }
+            check(view?.sessionId == sessionId && selected.all { it in windows }) { "The selected windows have changed" }
+
+            val start = now()
+            var confirmed = 0
+            var uncertain = false
+            for (id in selected) {
+                // Leave time for the Undo snackbar before even the first close expires.
+                if (now() - start >= HOLD_MS / 3) break
+                check(!stopped) { "Server removed" }
+                try {
+                    control.call("session.close_window", ids(sessionId) {
+                        put("window_id", id)
+                        put("undoable", true)
+                    })
+                    confirmed++
+                } catch (e: TimeoutCancellationException) {
+                    // The close may have arrived. Never send it twice; include it in Undo.
+                    uncertain = true
+                } catch (e: RexError) {
+                    if (e.code == "disconnected") {
+                        throw RexError(e.code, "Connection lost. Check which windows closed", 0)
+                    }
+                    if (confirmed == 0) throw e
+                    break
+                }
+                connection.forgetTerminals(windows.getValue(id).blocks.map { it.id })
+                if (uncertain) break
+            }
+            val text = when {
+                uncertain -> "Close not confirmed. Check the windows"
+                confirmed < selected.size -> "Closed $confirmed of ${selected.size} windows"
+                confirmed == 1 -> "Window closed"
+                else -> "$confirmed windows closed"
+            }
+            remember(sessionId, text, control, if (uncertain) confirmed + 1 else confirmed, start)
+        } finally {
+            if (control !in timers) control.close()
+        }
+    }
+
+    /** [closed] pins a snackbar to its own action. The palette takes the latest at tap time. */
+    fun undo(onError: (String) -> Unit, closed: Closed? = null, onReopened: (Reopened) -> Unit = {}) {
+        val target = closed ?: latest
         scope.launch {
-            val control = side
-            if (control == null) {
-                onError(NOTHING)
+            val reopened = try {
+                lock.withLock {
+                    val action = held.lastOrNull { it.event === target }
+                    if (stopped || action == null || now() - action.since >= HOLD_MS ||
+                        held.last { it.control === action.control } !== action
+                    ) throw RexError("not_found", NOTHING, 0)
+                    held.remove(action)
+                    try {
+                        restore(action)
+                    } finally {
+                        refresh()
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                onError("Reopening wasn't confirmed. Check the windows")
+                return@launch
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError(if ((e as? RexError)?.code == "not_found") NOTHING else e.message ?: "Couldn't reopen it")
                 return@launch
             }
-            val reopened = try {
+            withTimeoutOrNull(WAIT_FOR_SESSION_MS) { connection.sessions.first { list -> list.any { it.id == reopened.sessionId } } }
+            onReopened(reopened)
+        }
+    }
+
+    private suspend fun restore(action: Held): Reopened {
+        val control = action.control
+        val batch = control !== side
+        var reopened: Reopened? = null
+        var remaining = action.count
+        try {
+            repeat(action.count) {
+                check(!stopped) { "Server removed" }
                 val result = control.call("client.undo_close").obj()
-                Reopened(
+                remaining--
+                reopened = Reopened(
                     sessionId = result?.get("session_id").str() ?: throw RexError("bad_reply", "Rex didn't say what came back", 0),
                     windowId = result?.get("window_id").str(),
                     blockId = result?.get("block_id").str(),
                 )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lock.withLock {
-                    // Rex has nothing left: whatever was held has been freed.
-                    if ((e as? RexError)?.code == "not_found") held.clear() else held.removeLastOrNull()
-                    refresh()
-                }
-                onError(if ((e as? RexError)?.code == "not_found") NOTHING else e.message ?: "Couldn't reopen it")
-                return@launch
             }
-            lock.withLock {
-                held.removeLastOrNull()
-                refresh()
+        } catch (e: Exception) {
+            val code = (e as? RexError)?.code
+            if (code == "not_found" || code == "disconnected") {
+                forget(control)
+            } else if (batch && remaining > 0 && !stopped) {
+                // Never retry automatically. Keep the remaining windows available in the palette.
+                held.add(Held(action.event.copy(), control, remaining, action.since))
             }
-            giveBack(control, reopened)
-            withTimeoutOrNull(WAIT_FOR_SESSION_MS) { connection.sessions.first { list -> list.any { it.id == reopened.sessionId } } }
-            onReopened(reopened)
+            if (code == "not_found" && reopened != null) {
+                throw RexError("expired", "Some windows could no longer be reopened", 0)
+            }
+            throw e
         }
+        // Closing the batch client also gives back ownership of every restored pane.
+        val result = checkNotNull(reopened)
+        if (batch) forget(control) else giveBack(control, result)
+        return result
     }
 
     /**
@@ -156,71 +239,63 @@ class UndoClose internal constructor(
         }
     }
 
-    private suspend fun open(): SideControl? = lock.withLock {
-        side?.let { return it }
+    private suspend fun openSingle(): SideControl? {
         if (unsupported) return null
-        // The close callback needs the connection it belongs to, which doesn't exist yet.
-        val self = arrayOfNulls<SideControl>(1)
-        val opened = try {
-            connection.openSide(UNDO_REVISION, onClosed = { _ -> scope.launch { lock.withLock { if (side === self[0]) dropped() } } })
+        return try {
+            open().also { side = it }
         } catch (e: CancellationException) {
             throw e
         } catch (e: RexError) {
             if (e.code == "not_supported") unsupported = true
-            return null
+            null
         } catch (e: Exception) {
-            return null
+            null
         }
-        self[0] = opened
-        side = opened
-        opened
     }
 
-    /** Keeps the second connection until Rex has let go of everything closed through it. */
-    private fun keepOpen(control: SideControl) {
-        idleJob?.cancel()
-        idleJob = scope.launch {
+    private suspend fun open(): SideControl {
+        // The callback waits for the lock, so the side is assigned before it runs on success.
+        var opened: SideControl? = null
+        return connection.openSide(UNDO_REVISION, onClosed = {
+            scope.launch { lock.withLock { opened?.let(::forget) } }
+        }).also { opened = it }
+    }
+
+    private fun remember(sessionId: String, text: String, control: SideControl, count: Int, since: Long) {
+        val event = Closed(connection.config.id, sessionId, text)
+        held.add(Held(event, control, count, since))
+        timers[control]?.cancel()
+        timers[control] = scope.launch {
             delay(HOLD_MS + MARGIN_MS)
-            lock.withLock {
-                if (side === control) {
-                    side = null
-                    control.close()
-                }
-                held.clear()
-                refresh()
-            }
+            lock.withLock { forget(control) }
         }
-    }
-
-    private suspend fun forget(control: SideControl) = lock.withLock {
-        if (side === control) {
-            side = null
-            control.close()
-        }
-        held.clear()
         refresh()
+        _closed.tryEmit(event)
     }
 
-    /** The second connection closed by itself, and Rex freed what it held when it did. */
-    private fun dropped() {
-        side = null
-        held.clear()
+    private fun forget(control: SideControl) {
+        timers.remove(control)?.cancel()
+        if (side === control) side = null
+        control.close()
+        held.removeAll { it.control === control }
         refresh()
     }
 
     private fun refresh() {
-        val cutoff = now() - HOLD_MS
-        while (held.isNotEmpty() && held.first() < cutoff) held.removeFirst()
-        _available.value = held.isNotEmpty() && side != null
+        latest = held.lastOrNull { now() - it.since < HOLD_MS }?.event
+        _available.value = !stopped && latest != null
     }
 
-    /** Closes the second connection, when the server is removed or Compy stops. */
+    /** Closes all Undo connections when the server is removed or Compy stops. */
     fun shutdown() {
-        idleJob?.cancel()
-        side?.close()
-        side = null
-        held.clear()
+        stopped = true
         _available.value = false
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            lock.withLock {
+                timers.keys.toList().forEach(::forget)
+                side?.let(::forget)
+            }
+        }
     }
 
     private fun now() = android.os.SystemClock.elapsedRealtime()
@@ -231,13 +306,13 @@ class UndoClose internal constructor(
             extra()
         }
 
-    private companion object {
-        const val UNDO_REVISION = 20
-        /** How long Rex holds what was closed. It says "about a minute". */
-        const val HOLD_MS = 60_000L
-        const val MARGIN_MS = 15_000L
-        const val MAX_HELD = 20
-        const val WAIT_FOR_SESSION_MS = 3_000L
-        const val NOTHING = "There's nothing to reopen"
+    companion object {
+        /** Rex holds at most this many closes on one client. */
+        internal const val MAX_BATCH = 20
+        private const val UNDO_REVISION = 20
+        private const val HOLD_MS = 60_000L
+        private const val MARGIN_MS = 15_000L
+        private const val WAIT_FOR_SESSION_MS = 3_000L
+        private const val NOTHING = "There's nothing to reopen"
     }
 }
