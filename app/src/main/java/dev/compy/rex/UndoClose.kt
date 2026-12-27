@@ -79,17 +79,19 @@ class UndoClose internal constructor(
     private suspend fun close(sessionId: String, method: String, payload: JsonObject, blocks: List<String>, text: String): Boolean = lock.withLock {
         check(!stopped) { "Server removed" }
         val control = side ?: openSingle() ?: return false
+        var closing = false
         try {
             control.attach(sessionId)
             check(!stopped) { "Server removed" }
+            closing = true
             control.call(method, JsonObject(payload + ("undoable" to JsonPrimitive(true))))
-        } catch (e: RexError) {
+        } catch (e: Exception) {
             // The second connection dropped: close it the old way rather than not at all.
-            if (e.code == "disconnected") {
+            if (e is RexError && e.code == "disconnected") {
                 forget(control)
                 return false
             }
-            if (control !in timers) forget(control)
+            if (control !in timers || (closing && e.ambiguous())) forget(control)
             throw e
         }
         // A closed pane's stream ends at once. If it comes back it needs a new stream.
@@ -111,9 +113,12 @@ class UndoClose internal constructor(
             "Select windows in one session"
         }
         check(held.count { it.control !== side } < MAX_BATCH) { "Wait for earlier Undo actions to expire" }
+        // Include setup in the budget: an Undo on another stack may be waiting for this lock.
+        val deadline = now() + HOLD_MS / 3
         val control = open()
         try {
             control.attach(sessionId)
+            check(now() < deadline) { "The server took too long to answer" }
             val view = parseView(control.call("session.view", ids(sessionId)))
             val windows = view?.windows.orEmpty().associateBy { it.id }
             check(view?.sessionId == sessionId && selected.all { it in windows }) { "The selected windows have changed" }
@@ -122,8 +127,10 @@ class UndoClose internal constructor(
             var confirmed = 0
             var uncertain = false
             for (id in selected) {
-                // Leave time for the Undo snackbar before even the first close expires.
-                if (now() - start >= HOLD_MS / 3) break
+                if (now() >= deadline) {
+                    check(confirmed > 0) { "The server took too long to answer" }
+                    break
+                }
                 check(!stopped) { "Server removed" }
                 try {
                     control.call("session.close_window", ids(sessionId) {
@@ -166,7 +173,6 @@ class UndoClose internal constructor(
                     if (stopped || action == null || now() - action.since >= HOLD_MS ||
                         held.last { it.control === action.control } !== action
                     ) throw RexError("not_found", NOTHING, 0)
-                    held.remove(action)
                     try {
                         restore(action)
                     } finally {
@@ -187,6 +193,9 @@ class UndoClose internal constructor(
         }
     }
 
+    // Without a definite answer we can't know what's on top of a shared stack anymore.
+    private fun Exception.ambiguous() = this !is RexError || code == "timeout" || code == "bad_reply"
+
     private suspend fun restore(action: Held): Reopened {
         val control = action.control
         val batch = control !== side
@@ -205,11 +214,11 @@ class UndoClose internal constructor(
             }
         } catch (e: Exception) {
             val code = (e as? RexError)?.code
-            if (code == "not_found" || code == "disconnected") {
+            if (code == "not_found" || code == "disconnected" || remaining == 0 || (!batch && e.ambiguous())) {
                 forget(control)
-            } else if (batch && remaining > 0 && !stopped) {
+            } else if (batch && !stopped) {
                 // Never retry automatically. Keep the remaining windows available in the palette.
-                held.add(Held(action.event.copy(), control, remaining, action.since))
+                held[held.indexOf(action)] = Held(action.event.copy(), control, remaining, action.since)
             }
             if (code == "not_found" && reopened != null) {
                 throw RexError("expired", "Some windows could no longer be reopened", 0)
@@ -218,7 +227,11 @@ class UndoClose internal constructor(
         }
         // Closing the batch client also gives back ownership of every restored pane.
         val result = checkNotNull(reopened)
-        if (batch) forget(control) else giveBack(control, result)
+        if (batch) forget(control) else {
+            // A refusal didn't pop the shared stack; only a confirmed Undo may advance it.
+            held.remove(action)
+            giveBack(control, result)
+        }
         return result
     }
 

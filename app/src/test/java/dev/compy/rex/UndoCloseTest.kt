@@ -4,6 +4,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
@@ -26,6 +28,7 @@ class UndoCloseTest {
     private var refuse: String? = null
     private var disconnect: String? = null
     private var undoFailure = false
+    private var timeoutAfter: String? = null
     private val errors = mutableListOf<String>()
     private val events = mutableListOf<UndoClose.Closed>()
     private val restored = mutableListOf<String>()
@@ -75,6 +78,8 @@ class UndoCloseTest {
                 }
                 else -> "{}"
             }
+            // Simulate Rex applying a request whose response never reaches Compy.
+            if (message["method"].str() == timeoutAfter) runBlocking { withTimeout(0L) { error("Expected timeout") } }
             val code = if (undoFailure) "busy" else "not_found"
             val reply = result?.let { """"payload":$it""" } ?: """"error":{"code":"$code"}"""
             listener.onMessage(this, """{"type":"response","id":${message["id"]},$reply}""")
@@ -149,6 +154,77 @@ class UndoCloseTest {
         undoFailure = false
         server.undo.undo(errors::add)
         assertEquals(listOf("b", "a"), restored)
+    }
+
+    @Test fun aRefusedSingleUndoCannotExposeTheWrongStackEntry() {
+        server.closeWindow("s", "a", errors::add)
+        server.closeWindow("s", "b", errors::add)
+        undoFailure = true
+        server.undo.undo(errors::add, events.last())
+        undoFailure = false
+        server.undo.undo(errors::add, events.first())
+        assertEquals(2, errors.size)
+        assertEquals(1, sockets.last().undos)
+        assertTrue(restored.isEmpty())
+        server.undo.undo(errors::add)
+        assertEquals(listOf("b"), restored)
+        assertTrue(server.undo.available.value)
+        server.undo.undo(errors::add)
+        assertEquals(listOf("b", "a"), restored)
+    }
+
+    @Test fun refusingAnOlderBatchDoesNotMakeItTheLatestClose() {
+        server.closeWindows("s", listOf("a", "b"), errors::add)
+        server.closeWindow("s", "c", errors::add)
+        undoFailure = true
+        server.undo.undo(errors::add, events.first())
+        undoFailure = false
+        server.undo.undo(errors::add)
+        assertEquals(listOf("c"), restored)
+        server.undo.undo(errors::add)
+        assertEquals(listOf("c", "b", "a"), restored)
+    }
+
+    @Test fun aBatchSetupTimeoutDoesNotCostAnotherActionItsUndo() {
+        server.closeWindow("s", "a", errors::add)
+        timeoutAfter = "session.view"
+        server.closeWindows("s", listOf("b", "c"), errors::add)
+        assertEquals(1, errors.size)
+        assertTrue(sockets.last().closed)
+        assertTrue(sockets.last().closes.isEmpty())
+        timeoutAfter = null
+        server.undo.undo(errors::add)
+        assertEquals(listOf("a"), restored)
+    }
+
+    @Test fun anUnconfirmedSingleCloseRetiresOnlyItsOwnStack() {
+        server.closeWindows("s", listOf("c"), errors::add)
+        server.closeWindow("s", "a", errors::add)
+        timeoutAfter = "session.close_window"
+        server.closeWindow("s", "b", errors::add)
+        assertEquals(1, errors.size)
+        assertTrue(sockets.last().closed)
+        assertEquals(listOf("a", "b"), sockets.last().stack)
+        server.undo.undo(errors::add, events.last())
+        assertTrue(restored.isEmpty())
+        server.undo.undo(errors::add)
+        assertEquals(listOf("c"), restored)
+    }
+
+    @Test fun anUnconfirmedSingleUndoCannotPopAnotherClose() {
+        server.closeWindow("s", "a", errors::add)
+        server.closeWindow("s", "b", errors::add)
+        timeoutAfter = "client.undo_close"
+        server.undo.undo(errors::add)
+        assertEquals(1, errors.size)
+        assertTrue(sockets.last().closed)
+        assertFalse(server.undo.available.value)
+        timeoutAfter = null
+        server.undo.undo(errors::add, events.last())
+        assertEquals(listOf("b"), restored)
+        server.closeWindow("s", "c", errors::add)
+        server.undo.undo(errors::add)
+        assertEquals(listOf("b", "c"), restored)
     }
 
     @Test fun removingTheHostReleasesBothKindsOfConnection() {
