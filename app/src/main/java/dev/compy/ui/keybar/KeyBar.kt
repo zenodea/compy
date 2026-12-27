@@ -1,6 +1,16 @@
 package dev.compy.ui.keybar
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
@@ -248,17 +258,34 @@ internal fun PaneButtons(
             // Leave room above the stack for the chat toggle and pane handles on short splits.
             val showStack = showQuickKeys && !keyboardVisible && maxHeight >= 228.dp
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (showStack) {
-                    @Composable fun quickKey(icon: ImageVector, label: String, key: RexKey) {
-                        RoundButton(icon, label, size = 36.dp, tint = scheme.onSecondaryContainer,
-                            containerColor = scheme.secondaryContainer.copy(alpha = 0.92f)) {
-                            haptics.key()
-                            controller.sendKey(key, blockId)
+                // Animate the faces, not the column height: the keyboard button stays anchored.
+                AnimatedVisibility(showStack, enter = EnterTransition.None, exit = ExitTransition.None) {
+                    @Composable fun quickKey(icon: ImageVector, label: String, key: RexKey, index: Int) {
+                        val delayIn = index * 28
+                        val delayOut = (2 - index) * 16
+                        RoundButton(
+                            icon, label, size = 36.dp, tint = scheme.onSecondaryContainer,
+                            containerColor = scheme.secondaryContainer.copy(alpha = 0.92f),
+                            modifier = Modifier.animateEnterExit(
+                                enter = fadeIn(Motion.enter(Motion.SHORT, delayIn)) +
+                                    scaleIn(Motion.enter(Motion.BRISK, delayIn), initialScale = 0.84f) +
+                                    slideInVertically(Motion.enter(Motion.BRISK, delayIn)) { it / 2 },
+                                exit = fadeOut(tween(110, delayOut, Motion.StandardAccelerate)) +
+                                    scaleOut(tween(110, delayOut, Motion.StandardAccelerate), targetScale = 0.84f) +
+                                    slideOutVertically(tween(110, delayOut, Motion.StandardAccelerate)) { it / 2 },
+                            ),
+                        ) {
+                            if (showStack) {
+                                haptics.key()
+                                controller.sendKey(key, blockId)
+                            }
                         }
                     }
-                    quickKey(Icons.Rounded.ArrowUpward, "Up arrow", RexKey.UP)
-                    quickKey(Icons.Rounded.ArrowDownward, "Down arrow", RexKey.DOWN)
-                    quickKey(Icons.AutoMirrored.Rounded.KeyboardReturn, "Enter", RexKey.ENTER)
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        quickKey(Icons.Rounded.ArrowUpward, "Up arrow", RexKey.UP, 2)
+                        quickKey(Icons.Rounded.ArrowDownward, "Down arrow", RexKey.DOWN, 1)
+                        quickKey(Icons.AutoMirrored.Rounded.KeyboardReturn, "Enter", RexKey.ENTER, 0)
+                    }
                 }
                 RoundButton(
                     if (keyboardVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
