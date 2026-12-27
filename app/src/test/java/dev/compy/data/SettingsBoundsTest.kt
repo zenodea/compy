@@ -26,6 +26,7 @@ class SettingsBoundsTest {
             paneFontSizes = panes.associateWith { 12f },
             sizeModes = panes.associateWith { SizeMode.Keep },
             collapsedSessions = panes.toSet(),
+            pinnedWindows = panes.toSet(),
             composerHistory = (1..80).map { "message $it" },
             snippets = (1..80).map { "snippet $it" },
         ).bounded()
@@ -35,6 +36,7 @@ class SettingsBoundsTest {
         assertEquals("block-500", settings.paneFontSizes.keys.last())
         assertEquals(MAX_REMEMBERED, settings.sizeModes.size)
         assertEquals(MAX_REMEMBERED, settings.collapsedSessions.size)
+        assertEquals(panes.takeLast(MAX_REMEMBERED), settings.pinnedWindows.toList())
         // The composer's lists hold the newest first, so the start is what stays.
         assertEquals(30, settings.composerHistory.size)
         assertEquals("message 1", settings.composerHistory.first())

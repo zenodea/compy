@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -207,7 +208,7 @@ fun Sidebar(
         if (start != null) {
             val connection = connections[start.serverId]
             if (connection == null) LaunchedEffect(start) { picking = null }
-            else WindowSelection(connection, start, query, onMessage) { picking = null }
+            else WindowSelection(app, connection, start, query, onMessage) { picking = null }
             return@Column
         }
         Row(
@@ -339,7 +340,7 @@ fun Sidebar(
                         }
                         // A session being dragged is only its name, so it is small and easy to place.
                         if (collapsed || held || view == null) return@forEach
-                        view.windows.forEach { window ->
+                        view.windows.pinnedFirst(serverId, session.id, settings.pinnedWindows).forEach { window ->
                             val title = window.displayTitle(server.titles)
                             if (query.isNotBlank() && !title.contains(query, true) && !session.label.contains(query, true)) return@forEach
                             item(key = rowKey("window", serverId, session.id, window.id)) {
@@ -784,6 +785,11 @@ private const val ROW_KEY_SEPARATOR = "\u001F"
 
 private fun rowKey(vararg parts: String) = parts.joinToString(ROW_KEY_SEPARATOR)
 
+internal val WindowKey.pinId get() = rowKey(serverId, sessionId, windowId)
+
+internal fun List<WindowView>.pinnedFirst(server: String, session: String, pins: Set<String>) =
+    if (pins.isEmpty()) this else sortedByDescending { WindowKey(server, session, it.id).pinId in pins }
+
 /** The kinds of row that belong to a session, whose keys carry the session's id third. */
 private val SESSION_ROWS = setOf("session", "window", "detached")
 
@@ -894,7 +900,7 @@ private fun SessionHeader(
 /** Stay within one session and search filter. Never add newly arrived windows to a selection. */
 @Composable
 private fun WindowSelection(
-    connection: ServerConnection, start: WindowKey, query: String, onMessage: (String) -> Unit, exit: () -> Unit,
+    app: AppState, connection: ServerConnection, start: WindowKey, query: String, onMessage: (String) -> Unit, exit: () -> Unit,
 ) {
     BackHandler(onBack = exit)
     val views by connection.views.collectAsStateWithLifecycle()
@@ -904,7 +910,11 @@ private fun WindowSelection(
     val folders by connection.folders.collectAsStateWithLifecycle()
     val sessions by connection.sessions.collectAsStateWithLifecycle()
     val session = sessions.firstOrNull { it.id == start.sessionId }
-    val windows = views[start.sessionId]?.windows.orEmpty().filter {
+    val settings by app.settings.collectAsStateWithLifecycle()
+    val programs by connection.programs.collectAsStateWithLifecycle()
+    val attention by connection.attention.collectAsStateWithLifecycle()
+    val progress by connection.progress.collectAsStateWithLifecycle()
+    val windows = views[start.sessionId]?.windows.orEmpty().pinnedFirst(start.serverId, start.sessionId, settings.pinnedWindows).filter {
         query.isBlank() || session?.label?.contains(query, true) == true || it.displayTitle(titles).contains(query, true)
     }
     var picked by remember(connection, start) { mutableStateOf(setOf(start.windowId)) }
@@ -938,12 +948,19 @@ private fun WindowSelection(
     LazyColumn(state = list, contentPadding = PaddingValues(bottom = 8.dp)) {
         items(windows, key = { it.id }) { window ->
             val checked = window.id in selected
+            val key = start.copy(windowId = window.id)
+            val activity = window.blocks.mapNotNull { paneState(statuses[it.id], false) }.minByOrNull { it.ordinal }
+            val subtitle = windowSubtitle(window, statuses, folders)
             WindowRow(
-                title = window.displayTitle(titles), subtitle = windowSubtitle(window, statuses, folders),
-                selected = checked, modifier = Modifier.semantics { this.selected = checked },
+                title = window.displayTitle(titles),
+                subtitle = listOfNotNull(activity?.word, subtitle).distinct().joinToString(" · ").ifBlank { null },
+                selected = checked, modifier = Modifier.windowGestures().semantics { this.selected = checked },
+                checked = checked, pinned = key.pinId in settings.pinnedWindows,
+                muted = window.id in settings.mutedTabs,
                 tile = {
-                    Icon(if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                        null, Modifier.size(28.dp), tint = if (checked) scheme.primary else scheme.onSurfaceVariant)
+                    CompositionLocalProvider(LocalBlockProgress provides progress) {
+                        WindowTile(window, statuses, programs, attention, unread = key in app.unreadWindows)
+                    }
                 },
                 onClick = {
                     when {
@@ -986,19 +1003,34 @@ private fun SessionWindowRow(
     val settings by app.settings.collectAsStateWithLifecycle()
     val muted = window.id in settings.mutedTabs
     val key = WindowKey(connection.config.id, session.id, window.id)
+    val pinId = key.pinId
+    val pinned = pinId in settings.pinnedWindows
+    fun togglePin() {
+        app.updateSettings { it.copy(pinnedWindows = if (pinned) it.pinnedWindows - pinId else it.pinnedWindows + pinId) }
+    }
+    fun close() {
+        haptics.reject()
+        connection.closeWindow(session.id, window.id, onMessage)
+    }
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     Box(modifier) {
-        CompositionLocalProvider(LocalBlockProgress provides progress) {
+        WindowSwipe(pinned, ::togglePin, onClose = {
+            haptics.reject()
+            // A gesture must not fall back to an irreversible close on older servers.
+            connection.closeWindows(session.id, listOf(window.id), onMessage)
+        }) {
             WindowRow(
                 title = title,
                 subtitle = windowSubtitle(window, statuses, folders),
                 selected = selected,
-                muted = muted,
+                pinned = pinned, muted = muted,
                 tile = {
                     Box(Modifier.semantics { contentDescription = "Select $title" }
                         .combinedClickable(onLongClick = { menu = true }, onClick = { onSelect(key) })) {
-                        WindowTile(window, statuses, programs, attention, unread = key in app.unreadWindows)
+                        CompositionLocalProvider(LocalBlockProgress provides progress) {
+                            WindowTile(window, statuses, programs, attention, unread = key in app.unreadWindows)
+                        }
                     }
                 },
                 onLongClick = { menu = true },
@@ -1021,6 +1053,11 @@ private fun SessionWindowRow(
                 text = { Text("Select windows") },
                 leadingIcon = { Icon(Icons.Rounded.SelectAll, null) },
                 onClick = { menu = false; onSelect(key) },
+            )
+            DropdownMenuItem(
+                text = { Text(if (pinned) "Unpin window" else "Pin window") },
+                leadingIcon = { Icon(Icons.Rounded.PushPin, null) },
+                onClick = { menu = false; togglePin() },
             )
             ReadMenuItem(app.unreadWindows, key) { menu = false }
             // Kept with the settings: no attention mark, alert, notification or bell from this window.
@@ -1051,11 +1088,7 @@ private fun SessionWindowRow(
             DropdownMenuItem(
                 text = { Text("Close window", color = scheme.error) },
                 leadingIcon = { Icon(Icons.Rounded.Close, null, tint = scheme.error) },
-                onClick = {
-                    menu = false
-                    haptics.reject()
-                    connection.closeWindow(session.id, window.id, onMessage)
-                },
+                onClick = { menu = false; close() },
             )
         }
     }
@@ -1175,6 +1208,8 @@ private fun WindowRow(
     selected: Boolean,
     modifier: Modifier = Modifier,
     muted: Boolean = false,
+    pinned: Boolean = false,
+    checked: Boolean? = null,
     tile: @Composable () -> Unit,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
@@ -1207,7 +1242,10 @@ private fun WindowRow(
                 Text(subtitle.orEmpty(), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        if (pinned) Icon(Icons.Rounded.PushPin, "Pinned", Modifier.padding(start = 8.dp).size(16.dp), tint = scheme.primary)
         if (muted) Icon(Icons.Rounded.NotificationsOff, "Muted", Modifier.padding(start = 8.dp).size(16.dp), tint = scheme.onSurfaceVariant)
+        if (checked != null) Icon(if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+            null, Modifier.padding(start = 10.dp).size(24.dp), tint = if (checked) scheme.primary else scheme.onSurfaceVariant)
     }
 }
 

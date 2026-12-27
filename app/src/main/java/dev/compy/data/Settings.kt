@@ -146,6 +146,8 @@ data class Settings(
     val keepKeyboardOpen: Boolean = false,
     /** Windows whose panes raise no attention marks, alerts or notifications here, by window. */
     val mutedTabs: Set<String> = emptySet(),
+    /** Local Sessions ordering only, keyed by host, session and window. */
+    val pinnedWindows: Set<String> = emptySet(),
     /** Small vibrations on keys, switches, drags and the like. */
     val haptics: Boolean = true,
     /** The terminal theme while the phone is light, used when [terminalThemeFollowsSystem]. [terminalTheme] is the dark one then. */
@@ -180,7 +182,7 @@ private fun <T> Set<T>.newest(limit: Int): Set<T> = if (size <= limit) this else
 fun Settings.bounded(): Settings {
     val over = sizeModes.size > MAX_REMEMBERED || collapsedSessions.size > MAX_REMEMBERED || zoomedSessions.size > MAX_REMEMBERED || paneFontSizes.size > MAX_REMEMBERED ||
         chatPanes.size > MAX_REMEMBERED || hostThemes.size > MAX_REMEMBERED || composerHistory.size > 30 || snippets.size > 50 ||
-        recentFolders.size > MAX_RECENT_FOLDERS || mutedTabs.size > MAX_REMEMBERED
+        recentFolders.size > MAX_RECENT_FOLDERS || mutedTabs.size > MAX_REMEMBERED || pinnedWindows.size > MAX_REMEMBERED
     val retired = keyBarPages.any { page -> page.any { it.kind == "composer" } }
     if (!over && !retired) return this
     return copy(
@@ -194,6 +196,7 @@ fun Settings.bounded(): Settings {
         composerHistory = composerHistory.take(30),
         snippets = snippets.take(50),
         mutedTabs = mutedTabs.newest(MAX_REMEMBERED),
+        pinnedWindows = pinnedWindows.newest(MAX_REMEMBERED),
         recentFolders = recentFolders.take(MAX_RECENT_FOLDERS),
     )
 }
