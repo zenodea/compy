@@ -8,11 +8,10 @@ import android.text.format.DateUtils
 import dev.compy.AppState
 import dev.compy.rex.ConnectionState
 import dev.compy.rex.ProgramStatus
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -149,11 +148,14 @@ fun agents(app: AppState): List<AgentSummary.Agent> {
 class StatusPublisher(private val context: Context, private val app: AppState) {
     private val dirty = MutableStateFlow(0)
 
-    @OptIn(FlowPreview::class)
     fun start() {
         app.scope.launch {
             // The widget and the tile belong to the system, which may refuse an update.
-            dirty.debounce(1_500).collect { runCatching { publish() } }
+            dirty.collect {
+                runCatching { publish() }
+                // StateFlow keeps the latest tick even when updates never pause.
+                delay(1_500)
+            }
         }
         // Muting or unmuting a tab changes who is counted.
         app.scope.launch { app.settings.map { it.mutedTabs }.distinctUntilChanged().collect { dirty.update { it + 1 } } }

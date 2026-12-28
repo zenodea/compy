@@ -3,6 +3,7 @@ package dev.compy.ui.insert
 import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.compy.rex.RexError
+import dev.compy.system.isSharedContent
 import dev.compy.rex.ServerConfig
 import dev.compy.rex.ServerConnection
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +20,13 @@ import org.junit.Test
 import java.io.File
 
 class AttachmentTrayTest {
+    @Test fun externalFilesNeedAContentProvider() {
+        assertTrue(Uri.parse("content://picker/image/1").isSharedContent())
+        assertFalse(Uri.parse("file:///tmp/example").isSharedContent())
+        assertFalse(Uri.parse("content:///no-provider").isSharedContent())
+        assertFalse(Uri.parse("https://example.org/photo").isSharedContent())
+    }
+
     @Test fun aLateKeyboardCopySurvivesAFailedSend() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         // Never start a transfer: hold the first item's preparation and disable background jobs.

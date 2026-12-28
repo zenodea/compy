@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.compy.rex.ServerConnection
 import dev.compy.rex.agent.TranscriptFeed.Conversation
 import dev.compy.system.InsertFiles
+import dev.compy.system.isSharedContent
 import dev.compy.system.RecentScreenshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -108,6 +109,10 @@ class Inserter internal constructor(private val controller: WorkspaceController,
      */
     fun receive(target: InsertTarget, uris: List<Uri>, keep: Any? = null) {
         if (uris.isEmpty()) return
+        if (uris.any { !it.isSharedContent() }) {
+            controller.showMessage("Couldn't read that attachment")
+            return
+        }
         if (!canUpload(target.blockId)) {
             controller.showMessage("Files can only be uploaded to a shell pane")
             return
@@ -148,7 +153,7 @@ class Inserter internal constructor(private val controller: WorkspaceController,
             item.uri?.takeIf { item.text.isNullOrEmpty() && item.htmlText.isNullOrEmpty() }
         }.filter { uri ->
             // Only what is a file on the phone. A copied web address can arrive as a link too, and is text.
-            uri.scheme == "content" || uri.scheme == "file"
+            uri.isSharedContent()
         }
         if (files.isEmpty()) return false
         receive(target, files, clip)

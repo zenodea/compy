@@ -13,6 +13,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** External apps may share provider content, never a path to open with Compy's own permissions. */
+internal fun Uri.isSharedContent(): Boolean = scheme == "content" && !authority.isNullOrBlank()
+
 /**
  * Turns files picked or shared on the phone into uploads. A file whose size its app doesn't report
  * is copied into the cache first, because Rex needs each file's exact size before its bytes. With

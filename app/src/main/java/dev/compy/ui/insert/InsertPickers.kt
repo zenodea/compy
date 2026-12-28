@@ -12,6 +12,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import dev.compy.AppState
 import dev.compy.system.InsertFiles
+import dev.compy.system.isSharedContent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -91,6 +92,10 @@ object InsertPickers {
         val to = pending ?: return temps.values.forEach { it.delete() }
         pending = null
         if (uris.isEmpty()) return
+        if (uris.any { it !in temps && !it.isSharedContent() }) {
+            Toast.makeText(context, "Couldn't read that attachment", Toast.LENGTH_SHORT).show()
+            return
+        }
         app.scope.launch(Dispatchers.Main) {
             // After Android ended the app, the server's connection is made again as it starts.
             val connection = withTimeoutOrNull(CONNECT_WAIT_MS) { app.connections.first { to.serverId in it }[to.serverId] }

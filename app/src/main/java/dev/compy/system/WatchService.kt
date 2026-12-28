@@ -3,7 +3,7 @@ package dev.compy.system
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import android.app.Notification
@@ -64,7 +64,6 @@ class WatchService : Service() {
      * at work, and a bar for work that reports how far along it is. It is written again only
      * when what it says changes, and no more often than every second and a half.
      */
-    @OptIn(kotlinx.coroutines.FlowPreview::class)
     private fun follow(app: dev.compy.AppState) {
         if (following?.isActive == true) return
         following = app.scope.launch {
@@ -82,7 +81,7 @@ class WatchService : Service() {
             // Muting or unmuting a tab changes who is counted.
             launch { app.settings.map { it.mutedTabs }.distinctUntilChanged().collect { dirty.update { it + 1 } } }
             launch { app.notificationAccent.collect { dirty.update { it + 1 } } }
-            dirty.debounce(1_500).collect {
+            dirty.collect {
                 val notice = AgentSummary.notice(agents(app))
                 val accent = app.notificationAccent.value
                 if (notice != shown || accent != shownAccent) {
@@ -92,6 +91,7 @@ class WatchService : Service() {
                         getSystemService(android.app.NotificationManager::class.java).notify(ONGOING_ID, ongoing(notice))
                     }
                 }
+                delay(1_500) // Coalesce progress without waiting for it to stop.
             }
         }
     }

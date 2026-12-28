@@ -63,7 +63,7 @@ class ShareActivity : FragmentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val state = (application as CompyApp).state
-        val uris = sharedUris(intent)
+        val uris = sharedUris(intent).filter { it.isSharedContent() }
         val text = intent?.takeIf { it.action == Intent.ACTION_SEND }?.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         if (uris.isEmpty() && text.isNullOrEmpty()) {
             finish()
