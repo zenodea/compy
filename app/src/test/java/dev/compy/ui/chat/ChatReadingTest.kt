@@ -6,6 +6,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ChatReadingTest {
+    @Test fun promptJumpsSkipActivityAndStopAtEitherEnd() {
+        val prompts = listOf(0, 3, 8)
+        assertEquals(8 to null, promptNeighbors(prompts, Int.MAX_VALUE))
+        assertEquals(3 to null, promptNeighbors(prompts, 8))
+        assertEquals(0 to 8, promptNeighbors(prompts, 3))
+        assertEquals(3 to 8, promptNeighbors(prompts, 5))
+        assertEquals(null to 3, promptNeighbors(prompts, 0))
+        assertEquals(null to null, promptNeighbors(emptyList(), 0))
+    }
+
     @Test fun countOnlyNewMessagesNotHistoryOrActivity() {
         val entries = listOf(ChatEntry.Assistant("4", "done"), ChatEntry.Thinking("3", "wait"),
             ChatEntry.User("2", "go"), ChatEntry.Assistant("1", "old"), ChatEntry.User("0", "older"))

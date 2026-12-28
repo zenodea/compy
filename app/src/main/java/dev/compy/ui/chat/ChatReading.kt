@@ -9,6 +9,13 @@ internal class ChatReading {
     var seen: String? = null
 }
 
+/** Prompt indices are in display order. An index between two prompts can jump either way. */
+internal fun promptNeighbors(prompts: List<Int>, from: Int): Pair<Int?, Int?> {
+    val hit = prompts.binarySearch(from)
+    val next = if (hit >= 0) hit + 1 else -hit - 1
+    return prompts.getOrNull(if (hit >= 0) hit - 1 else next - 1) to prompts.getOrNull(next)
+}
+
 internal fun unreadMessages(newestFirst: List<ChatEntry>, seen: String?): Int {
     if (seen == null) return 0
     var count = 0

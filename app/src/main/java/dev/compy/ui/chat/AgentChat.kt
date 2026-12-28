@@ -21,6 +21,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -331,16 +335,22 @@ internal fun ChatBody(
             reading?.offset = list.firstVisibleItemScrollOffset
         }
     }
-    fun jumpPrompt(older: Boolean) {
-        val from = if (away) list.firstVisibleItemIndex else rows.size
-        val range = if (older) from - 1 downTo 0 else from + 1 until rows.size
-        val index = range.firstOrNull { rows.getOrNull(it)?.first() is ChatEntry.User } ?: return
+    // Near the bottom several prompts can share the same final scroll position. Track the
+    // actual message, not just the list offset, until the reader scrolls by hand.
+    var prompt by remember(list, searching) { mutableStateOf<String?>(null) }
+    LaunchedEffect(list, searching) {
+        list.interactionSource.interactions.collect { if (it is DragInteraction.Start) prompt = null }
+    }
+    val prompts = remember(rows) { rows.indices.filter { rows[it].first() is ChatEntry.User } }
+    val selectedPrompt = remember(rows, prompt) { prompts.firstOrNull { rows[it].first().key == prompt } }
+    fun jumpPrompt(index: Int) {
+        prompt = rows[index].first().key
         scope.launch { list.animateScrollToItem(index) }
     }
     Column(modifier) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Conversation(visibleRows, feed, hasOlder && !finding, list,
-                current?.let { shown.getOrNull(it)?.key }, topPadding, onOpenImage, Modifier.fillMaxSize(),
+                current?.let { shown.getOrNull(it)?.key } ?: prompt, topPadding, onOpenImage, Modifier.fillMaxSize(),
                 onQuote = onQuote.takeUnless { searching }, query = query, follow = !away && !searching,
                 firstUnread = firstUnread.takeUnless { searching })
             if (loadingOlder) CircularProgressIndicator(Modifier.align(Alignment.TopCenter).padding(top = 10.dp).size(20.dp), strokeWidth = 2.dp)
@@ -354,27 +364,28 @@ internal fun ChatBody(
                         }
                         option("Search conversation", Icons.Rounded.Search, onSearch)
                         option("Conversation images", Icons.Rounded.PhotoLibrary, onGallery)
-                        option("Older prompt", Icons.Rounded.KeyboardArrowUp) { jumpPrompt(true) }
-                        option("Newer prompt", Icons.Rounded.KeyboardArrowDown) { jumpPrompt(false) }
                         option(if (showAll) "Group activity" else "Show all activity", Icons.Rounded.Build) { showAll = !showAll }
                     }
                 }
             }
+            if (!searching && prompts.isNotEmpty()) {
+                PromptButtons(list, prompts, selectedPrompt, ::jumpPrompt, Modifier.align(Alignment.BottomEnd).padding(6.dp))
+            }
             androidx.compose.animation.AnimatedVisibility(
                 away && !searching,
-                Modifier.align(Alignment.BottomEnd).padding(10.dp),
+                Modifier.align(Alignment.BottomCenter).padding(10.dp),
                 enter = fadeIn(motion(MOTION_SHORT)) + scaleIn(motion(MOTION_SHORT), initialScale = 0.7f),
                 exit = fadeOut(motion(MOTION_SHORT)) + scaleOut(motion(MOTION_SHORT), targetScale = 0.7f),
             ) {
-                val jump = { scope.launch { list.animateScrollToItem(rows.size) }; Unit }
+                val jump = { prompt = null; scope.launch { list.animateScrollToItem(rows.size) }; Unit }
                 if (unread > 0) {
                     Surface(onClick = jump, shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.KeyboardArrowDown, "Go to the newest message", Modifier.size(18.dp))
+                            Icon(Icons.Rounded.KeyboardDoubleArrowDown, "Go to the newest message", Modifier.size(18.dp))
                             Text("$unread new", style = MaterialTheme.typography.labelLarge)
                         }
                     }
-                } else RoundButton(Icons.Rounded.KeyboardArrowDown, "Go to the newest message", size = 40.dp, onClick = jump)
+                } else RoundButton(Icons.Rounded.KeyboardDoubleArrowDown, "Go to the newest message", size = 40.dp, onClick = jump)
             }
         }
         if (trimmed && (feed == null || finding)) {
@@ -490,6 +501,33 @@ internal fun SearchBar(
         RoundButton(Icons.Rounded.KeyboardArrowUp, "Older match", size = 36.dp, filled = false, onClick = onOlder)
         RoundButton(Icons.Rounded.KeyboardArrowDown, "Newer match", size = 36.dp, filled = false, onClick = onNewer)
         RoundButton(Icons.Rounded.Close, "Close search", size = 36.dp, filled = false, tint = scheme.onSurfaceVariant, onClick = onClose)
+    }
+}
+
+@Composable
+private fun PromptButtons(
+    list: LazyListState, prompts: List<Int>, selected: Int?, onJump: (Int) -> Unit, modifier: Modifier,
+) {
+    val targets by remember(list, prompts, selected) {
+        derivedStateOf {
+            val from = selected ?: if (list.canScrollForward) list.firstVisibleItemIndex else Int.MAX_VALUE
+            promptNeighbors(prompts, from)
+        }
+    }
+    val scheme = MaterialTheme.colorScheme
+    @Composable fun arrow(icon: ImageVector, label: String, target: Int?) {
+        if (target == null) {
+            Box(Modifier.size(36.dp).background(scheme.secondaryContainer.copy(alpha = 0.7f), CircleShape),
+                contentAlignment = Alignment.Center) {
+                Icon(icon, null, Modifier.size(18.dp), tint = scheme.onSecondaryContainer.copy(alpha = 0.38f))
+            }
+        } else {
+            CornerButton(icon, label, { onJump(target) })
+        }
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        arrow(Icons.Rounded.ArrowUpward, "Previous prompt", targets.first)
+        arrow(Icons.Rounded.ArrowDownward, "Next prompt", targets.second)
     }
 }
 
