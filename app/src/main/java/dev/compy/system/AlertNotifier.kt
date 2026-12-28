@@ -202,7 +202,9 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
                 .setAuthenticationRequired(true)
                 .build()
         }
+        val accent = app.notificationAccent.value
         val notification = NotificationCompat.Builder(context, channel)
+            .setColor(accent)
             .setSmallIcon(R.drawable.ic_tile)
             .setContentTitle(title)
             .setContentText(body)
@@ -226,6 +228,7 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(
                 NotificationCompat.Builder(context, channel)
+                    .setColor(accent)
                     .setSmallIcon(R.drawable.ic_tile)
                     .setContentTitle("Compy")
                     .setContentText("A program needs attention")
@@ -248,6 +251,7 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
     fun replySent(block: String) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val notification = NotificationCompat.Builder(context, AlertChannels.FINISHED)
+            .setColor(app.notificationAccent.value)
             .setSmallIcon(R.drawable.ic_tile)
             // Without the text: it may be a password, and this sits in the shade for a few seconds.
             .setContentTitle("Reply sent")

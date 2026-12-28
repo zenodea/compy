@@ -64,7 +64,7 @@ class ForwardService : Service() {
         }
         if (following?.isActive != true) {
             following = app.scope.launch {
-                allForwards(app).collect { list ->
+                combine(allForwards(app), app.notificationAccent) { list, _ -> list }.collect { list ->
                     if (list.isEmpty()) {
                         finish()
                     } else {
@@ -99,6 +99,7 @@ class ForwardService : Service() {
         )
         val where = forwards.distinctBy { it.localPort }.joinToString(", ") { it.localAddress }
         return NotificationCompat.Builder(this, CHANNEL)
+            .setColor((application as CompyApp).state.notificationAccent.value)
             .setSmallIcon(R.drawable.ic_tile)
             .setContentTitle(forwardSummary(forwards) ?: "Forwarding ports")
             .setContentText(if (where.isEmpty()) null else "Open $where in a browser on this phone")

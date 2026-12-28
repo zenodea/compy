@@ -57,6 +57,7 @@ class WatchService : Service() {
 
     private var following: kotlinx.coroutines.Job? = null
     private var shown: AgentSummary.Notice? = null
+    private var shownAccent: Int? = null
 
     /**
      * Keeps the ongoing notification saying what the agents are doing: how many need you or are
@@ -80,10 +81,13 @@ class WatchService : Service() {
             }
             // Muting or unmuting a tab changes who is counted.
             launch { app.settings.map { it.mutedTabs }.distinctUntilChanged().collect { dirty.update { it + 1 } } }
+            launch { app.notificationAccent.collect { dirty.update { it + 1 } } }
             dirty.debounce(1_500).collect {
                 val notice = AgentSummary.notice(agents(app))
-                if (notice != shown) {
+                val accent = app.notificationAccent.value
+                if (notice != shown || accent != shownAccent) {
                     shown = notice
+                    shownAccent = accent
                     runCatching {
                         getSystemService(android.app.NotificationManager::class.java).notify(ONGOING_ID, ongoing(notice))
                     }
@@ -115,6 +119,7 @@ class WatchService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, AlertChannels.WATCHING)
+            .setColor((application as CompyApp).state.notificationAccent.value)
             .setSmallIcon(R.drawable.ic_tile)
             .setContentTitle(notice.title)
             .setContentText(notice.text)

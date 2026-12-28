@@ -58,21 +58,25 @@ private val CompyTypography = Typography().let { t ->
     )
 }
 
-/** Match the terminal or keep the interface colors independent of pane and host changes. */
-@Composable
-fun CompyTheme(settings: Settings, hostColors: TerminalColors?, content: @Composable () -> Unit) {
-    val systemDark = isSystemInDarkTheme()
+/** One palette for Compose and the accents supplied to Android notifications. */
+internal fun appScheme(context: Context, settings: Settings, hostColors: TerminalColors?, systemDark: Boolean): ColorScheme {
     val dark = when (settings.themeMode) {
         "light" -> false
         "dark" -> true
         else -> systemDark
     }
+    val palette = settings.appPalette(hostColors)
+    val dynamic = settings.dynamicColor && settings.appColors in listOf("host", "wallpaper")
+    return if (palette != null) schemeFromTerminal(palette, settings.amoled)
+    else wallpaperScheme(context, dark, dynamic, settings.amoled)
+}
+
+@Composable
+fun CompyTheme(settings: Settings, hostColors: TerminalColors?, content: @Composable () -> Unit) {
     val context = LocalContext.current
-    val target = remember(dark, settings.appColors, settings.importedThemes, settings.dynamicColor, settings.amoled, hostColors) {
-        val palette = settings.appPalette(hostColors)
-        val dynamic = settings.dynamicColor && settings.appColors in listOf("host", "wallpaper")
-        if (palette != null) schemeFromTerminal(palette, settings.amoled)
-        else wallpaperScheme(context, dark, dynamic, settings.amoled)
+    val systemDark = isSystemInDarkTheme()
+    val target = remember(systemDark, settings.themeMode, settings.appColors, settings.importedThemes, settings.dynamicColor, settings.amoled, hostColors) {
+        appScheme(context, settings, hostColors, systemDark)
     }
     // Fade to new colors instead of snapping, such as when a host's theme arrives.
     var scheme by remember { mutableStateOf(target) }

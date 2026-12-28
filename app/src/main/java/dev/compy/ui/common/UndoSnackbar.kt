@@ -3,6 +3,7 @@ package dev.compy.ui.common
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -33,7 +34,11 @@ internal fun CompySnackbarHost(state: SnackbarHostState, modifier: Modifier = Mo
                 state = rememberSwipeToDismissBoxState(),
                 backgroundContent = {},
                 onDismiss = { data.dismiss() },
-            ) { Snackbar(data) }
+            ) {
+                val scheme = MaterialTheme.colorScheme
+                Snackbar(data, containerColor = scheme.surfaceContainerHighest, contentColor = scheme.onSurface,
+                    actionColor = scheme.primary, actionContentColor = scheme.primary, dismissActionContentColor = scheme.onSurfaceVariant)
+            }
         }
     }
 }

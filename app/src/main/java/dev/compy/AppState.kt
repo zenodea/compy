@@ -1,5 +1,6 @@
 package dev.compy
 
+import androidx.compose.ui.graphics.toArgb
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -152,6 +153,10 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
             else -> dev.compy.ui.common.TerminalThemes.fixedColors(s, dark)
         }
     }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    internal val notificationAccent = combine(settings, appColors, systemDark) { s, host, dark ->
+        dev.compy.ui.common.appScheme(context, s, host, dark).primary.toArgb()
+    }.stateIn(scope, SharingStarted.Eagerly, android.app.Notification.COLOR_DEFAULT)
 
     val notifier = AlertNotifier(context, this)
     internal val drafts = PaneDrafts()
