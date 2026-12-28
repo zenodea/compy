@@ -83,7 +83,7 @@ class ActivityRowsTest {
         assertEquals(listOf(TurnPart.Start) + partial, turnParts(groupActivity(listOf(user) + visible)))
         assertEquals(listOf(TurnPart.Reply, TurnPart.None),
             turnParts(groupActivity(listOf(visible.last(), user)), partial = true))
-        assertEquals(listOf(TurnPart.None, TurnPart.None),
+        assertEquals(listOf(TurnPart.Stop, TurnPart.None),
             turnParts(groupActivity(listOf(ChatEntry.Notice("n", "Interrupted"), tool("z"))), partial = true))
     }
 
@@ -91,7 +91,49 @@ class ActivityRowsTest {
     fun noLineCrossesAnUnrelatedMessageOrStartsBeforeTheFirstPromptOfCompleteHistory() {
         val turns = listOf(tool("a"), ChatEntry.Assistant("b", "partial"), ChatEntry.User("c", "first"),
             ChatEntry.User("d", "second"), ChatEntry.Notice("e", "Compacted"), ChatEntry.Assistant("f", "new"))
-        assertTrue(turnParts(groupActivity(turns)).all { it == TurnPart.None })
+        assertEquals(listOf(TurnPart.None, TurnPart.None, TurnPart.Start, TurnPart.SteerEnd,
+            TurnPart.None, TurnPart.None), turnParts(groupActivity(turns)))
+    }
+
+    @Test
+    fun consecutiveSteersAndCompactionShareOneLineEvenBeforeTheNextTool() {
+        val turns = listOf(ChatEntry.User("1", "start"), ChatEntry.User("2", "also"), tool("3"),
+            ChatEntry.Notice("4", ChatEntry.Notice.COMPACTED), ChatEntry.User("5", "left"),
+            ChatEntry.User("6", "right"))
+        val parts = listOf(TurnPart.Start, TurnPart.Steer, TurnPart.Through, TurnPart.Compaction, TurnPart.Steer)
+        assertEquals(parts + TurnPart.SteerEnd, turnParts(groupActivity(turns)))
+        assertEquals(parts + TurnPart.Steer, turnParts(groupActivity(turns), working = true))
+        assertEquals(parts + TurnPart.Steer + TurnPart.Reply,
+            turnParts(groupActivity(turns + ChatEntry.Assistant("7", "done"))))
+    }
+
+    @Test
+    fun abortedGenerationEndsTheLineEvenIfStatusStillSaysWorking() {
+        val failure = tool("2").copy(result = ToolResult(false, "command failed"))
+        val turns = listOf(ChatEntry.User("1", "start"), failure)
+        val next = ChatEntry.User("4", "try again")
+        assertEquals(TurnPart.SteerEnd, turnParts(groupActivity(turns + next)).last())
+        for (reason in listOf(ChatEntry.Notice.INTERRUPTED, ChatEntry.Notice.FAILED)) {
+            val stopped = turns + ChatEntry.Notice("3", reason)
+            val parts = listOf(TurnPart.Start, TurnPart.Through, TurnPart.Stop)
+            assertEquals(parts, turnParts(groupActivity(stopped), working = true))
+            assertEquals(parts + TurnPart.Start, turnParts(groupActivity(stopped + next), working = true))
+        }
+    }
+
+    @Test
+    fun gapsPreserveContinuityAndOnlyTheLiveTailStaysOpen() {
+        val turns = listOf(ChatEntry.User("1", "start"), ChatEntry.Notice("2", ChatEntry.Notice.OMITTED),
+            ChatEntry.Assistant("3", "reply"))
+        assertEquals(listOf(TurnPart.Start, TurnPart.Gap, TurnPart.Through), turnParts(groupActivity(turns), working = true))
+        assertEquals(listOf(TurnPart.Start, TurnPart.Gap, TurnPart.Reply), turnParts(groupActivity(turns)))
+        val explicit = ChatEntry.User("4", "another thing", steering = true)
+        assertEquals(TurnPart.SteerEnd, turnParts(groupActivity(turns + explicit)).last())
+        assertEquals(TurnPart.None, turnParts(groupActivity(turns + explicit.copy(steering = false))).last())
+        assertEquals(TurnPart.SteerEnd, turnParts(listOf(listOf(explicit)), partial = true).single())
+        val progress = ChatEntry.Assistant("5", "progress", commentary = true)
+        val steer = ChatEntry.User("6", "also check this")
+        assertEquals(TurnPart.SteerEnd, turnParts(groupActivity(turns.take(1) + progress + steer)).last())
     }
 
     @Test

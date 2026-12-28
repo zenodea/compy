@@ -231,6 +231,7 @@ private fun AgentConversation(
                     hasOlder = state.hasOlder,
                     loadingOlder = state.loadingOlder,
                     trimmed = state.trimmed,
+                    working = status?.isWorking == true || status?.isBlocked == true,
                     onOpenImage = { viewing = it },
                     searching = searching,
                     onCloseSearch = { searching = false },
@@ -287,6 +288,7 @@ internal fun ChatBody(
     onCloseSearch: () -> Unit,
     modifier: Modifier = Modifier,
     topPadding: Dp = 52.dp,
+    working: Boolean = false,
     onSearch: (() -> Unit)? = null,
     onGallery: (() -> Unit)? = null,
     reading: ChatReading? = null,
@@ -356,7 +358,7 @@ internal fun ChatBody(
             Conversation(visibleRows, feed, hasOlder && !finding, list,
                 current?.let { shown.getOrNull(it)?.key } ?: prompt, topPadding, onOpenImage, Modifier.fillMaxSize(),
                 onQuote = onQuote.takeUnless { searching }, query = query, follow = !away && !searching,
-                firstUnread = firstUnread.takeUnless { searching }, partial = hasOlder || trimmed)
+                firstUnread = firstUnread.takeUnless { searching }, partial = hasOlder || trimmed, working = working)
             if (loadingOlder) CircularProgressIndicator(Modifier.align(Alignment.TopCenter).padding(top = 10.dp).size(20.dp), strokeWidth = 2.dp)
             if (!searching && onSearch != null && onGallery != null) {
                 Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 48.dp)) {
@@ -551,6 +553,7 @@ private fun Conversation(
     follow: Boolean,
     firstUnread: String?,
     partial: Boolean,
+    working: Boolean,
 ) {
     // Read further back as the first few messages come into view.
     LaunchedEffect(list, hasOlder, feed) {
@@ -595,7 +598,7 @@ private fun Conversation(
         return
     }
     val scheme = MaterialTheme.colorScheme
-    val parts = remember(rows, partial) { turnParts(rows, partial) }
+    val parts = remember(rows, partial, working) { turnParts(rows, partial, working) }
     val selection = rememberSelectionState()
     SelectionContainer(selection, modifier.appendTextContextMenuComponents {
         if (onQuote != null) item(key = "quote", label = "Quote and reply") {
@@ -645,6 +648,10 @@ private fun Conversation(
                             style = MaterialTheme.typography.labelMedium, color = scheme.primary, textAlign = TextAlign.Center)
                     }
                     when {
+                        entry is ChatEntry.Notice && (part == TurnPart.Stop || part == TurnPart.Gap) -> Text(
+                            entry.text, Modifier.fillMaxWidth().padding(start = TurnInset, top = 4.dp, bottom = 4.dp),
+                            style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant,
+                        )
                         part == TurnPart.Compaction && !found -> Spacer(
                             Modifier.fillMaxWidth().height(18.dp).semantics { contentDescription = ChatEntry.Notice.COMPACTED },
                         )

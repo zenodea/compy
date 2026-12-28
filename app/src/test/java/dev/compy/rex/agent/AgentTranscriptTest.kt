@@ -1,6 +1,7 @@
 package dev.compy.rex.agent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import dev.compy.rex.files.summary
@@ -76,11 +77,12 @@ class AgentTranscriptTest {
     @Test fun interruptionMarkersAreNotPromptsOrToolFailures() {
         val entries = parse(
             """{"type":"user","message":{"content":"[Request interrupted by user]"}}""",
+            """{"type":"user","message":{"content":"try again"}}""",
             """{"type":"user","isMeta":true,"message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}""",
             """{"type":"user","message":{"content":"Explain [Request interrupted by user]"}}""",
             """{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"[Request interrupted by user]"}]}}""",
         )
-        assertEquals(listOf("Interrupted", "Interrupted", "Explain [Request interrupted by user]"), entries.map { it.searchText() })
+        assertEquals(listOf("Interrupted", "try again", "Interrupted", "Explain [Request interrupted by user]"), entries.map { it.searchText() })
         assertEquals(2, entries.filterIsInstance<ChatEntry.Notice>().size)
     }
 
@@ -203,6 +205,26 @@ class CodexTranscriptTest {
 }
 
 class RipTranscriptTest {
+    @Test fun cancelledParallelToolsEndTheTurnOnceButOrdinaryFailuresDoNot() {
+        val parser = requireNotNull(transcriptParser("rip"))
+        fun result(key: String, output: String, failed: Boolean = true) = parser.parse(
+            """{"type":"message","message":{"role":"toolResult","toolCallId":"$key","isError":$failed,"content":[{"type":"text","text":"$output"}]}}""", key)
+        val stops = joinResults(result("a", "Operation aborted") + result("b", "partial\\n\\nCommand aborted"))
+        assertEquals(listOf(ChatEntry.Notice("a:stop", "Interrupted")), stops)
+        assertTrue(joinResults(result("c", "command failed") + result("d", "Operation aborted", false)).isEmpty())
+    }
+
+    @Test fun onlyRecognizedCommentaryIsAnInterimReply() {
+        val parser = requireNotNull(transcriptParser("rip"))
+        val line = """{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Checking","textSignature":"{\"v\":1,\"id\":\"m\",\"phase\":\"commentary\"}"}]}}"""
+        fun interim(raw: String) = (parser.parse(raw, "k").single() as ChatEntry.Assistant).commentary
+        assertTrue(interim(line))
+        assertFalse(interim(line.replace("commentary", "final_answer")))
+        assertFalse(interim(line.replace("{\\\"v", "opaque")))
+        val codex = """{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Checking"}]}}"""
+        assertTrue((CodexTranscriptParser().parse(codex, "m").single() as ChatEntry.Assistant).commentary)
+    }
+
     @Test fun hideTeamNotificationsWithoutHidingUserTextOrPiExtensions() {
         val rip = requireNotNull(transcriptParser("rip"))
         val team = """{"type":"custom_message","customType":"chat","display":true,"details":{"from":"worker"},"content":[{"type":"text","text":"[chat #3 completed by worker]"}]}"""

@@ -18,36 +18,39 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.compy.rex.agent.ChatEntry
 
-internal enum class TurnPart { None, Start, Through, Compaction, Steer, SteerEnd, Reply, ActivityEnd }
+internal enum class TurnPart { None, Start, Through, Compaction, Gap, Stop, Steer, SteerEnd, Reply, ActivityEnd }
 
-private fun ChatEntry?.isActivity() = this is ChatEntry.Tool || this is ChatEntry.Thinking
+private fun ChatEntry.Notice.marker() = when (text) {
+    ChatEntry.Notice.COMPACTED -> TurnPart.Compaction
+    ChatEntry.Notice.OMITTED -> TurnPart.Gap
+    ChatEntry.Notice.INTERRUPTED, ChatEntry.Notice.FAILED -> TurnPart.Stop
+    else -> TurnPart.None
+}
 
-private fun ChatEntry.breaksTurn() = this is ChatEntry.User ||
-    (this is ChatEntry.Notice && text != ChatEntry.Notice.COMPACTED)
-
-/** Work with displayed rows, not tool count. Search can unfold an entire group into single rows. */
-internal fun turnParts(rows: List<List<ChatEntry>>, partial: Boolean = false): List<TurnPart> {
-    // A page can start inside a turn. Its prompt replaces the open end when history arrives.
-    var linked = partial
+/** Decide each join once: the outgoing line is exactly the next row's incoming line. */
+internal fun turnParts(rows: List<List<ChatEntry>>, partial: Boolean = false, working: Boolean = false): List<TurnPart> {
+    val first = rows.firstOrNull()?.first()
+    var incoming = partial && (first !is ChatEntry.User || first.steering)
     return rows.mapIndexed { i, row ->
         val entry = row.first()
-        val next = rows.getOrNull(i + 1)?.first()
-        val continues = next != null && !next.breaksTurn()
-        when {
-            entry is ChatEntry.User -> {
-                // Rip records steering as a normal prompt between tool rounds, not a distinct role.
-                val steering = linked && rows.getOrNull(i - 1)?.last().isActivity()
-                linked = continues
-                when {
-                    steering -> if (continues) TurnPart.Steer else TurnPart.SteerEnd
-                    linked -> TurnPart.Start
-                    else -> TurnPart.None
-                }
+        val marker = (entry as? ChatEntry.Notice)?.marker()
+        val linked = incoming
+        // A failed tool is still activity. Only an explicit stop or unrelated notice ends the turn.
+        val continues = (linked || entry is ChatEntry.User) && marker != TurnPart.Stop && marker != TurnPart.None &&
+            when (val next = rows.getOrNull(i + 1)?.first()) {
+                null -> working
+                // Without explicit steering metadata, an assistant reply is the safest boundary.
+                is ChatEntry.User -> next.steering || entry !is ChatEntry.Assistant || entry.commentary
+                is ChatEntry.Notice -> next.marker() != TurnPart.None
+                else -> true
             }
-            entry.breaksTurn() -> { linked = false; TurnPart.None }
+        incoming = continues
+        when {
+            entry is ChatEntry.User && linked -> if (continues) TurnPart.Steer else TurnPart.SteerEnd
+            entry is ChatEntry.User -> if (continues) TurnPart.Start else TurnPart.None
             !linked -> TurnPart.None
-            entry is ChatEntry.Notice -> TurnPart.Compaction
-            continues || (entry.isActivity() && next is ChatEntry.User) -> TurnPart.Through
+            marker != null -> marker
+            continues -> TurnPart.Through
             entry is ChatEntry.Assistant -> TurnPart.Reply
             else -> TurnPart.ActivityEnd
         }
@@ -70,6 +73,7 @@ private fun Density.axis() = Axis.roundToPx().toFloat()
 @Composable
 internal fun Modifier.turnLine(part: TurnPart, anchors: TurnAnchors, leadIn: Dp): Modifier {
     val accent = MaterialTheme.colorScheme.primary
+    val error = MaterialTheme.colorScheme.error
     val gap = 8.dp
     return drawWithCache {
         val x = axis()
@@ -112,6 +116,18 @@ internal fun Modifier.turnLine(part: TurnPart, anchors: TurnAnchors, leadIn: Dp)
                 path.lineTo(x, mid + 3 * step)
                 path.lineTo(x, size.height)
             }
+            TurnPart.Gap -> {
+                // Only dash the omitted row. The lead-in from unloaded history stays solid.
+                path.lineTo(x, 0f)
+                val count = (size.height / 7.dp.toPx()).toInt().coerceAtLeast(2)
+                val pitch = size.height / count
+                repeat(count) { i ->
+                    path.lineTo(x, (i + .25f) * pitch)
+                    path.moveTo(x, (i + .75f) * pitch)
+                }
+                path.lineTo(x, size.height)
+            }
+            TurnPart.Stop -> path.lineTo(x, (size.height - gap.roundToPx()) / 2)
             TurnPart.Through, TurnPart.ActivityEnd -> {
                 path.lineTo(x, if (part == TurnPart.Through) size.height else size.height - gap.roundToPx())
             }
@@ -124,6 +140,11 @@ internal fun Modifier.turnLine(part: TurnPart, anchors: TurnAnchors, leadIn: Dp)
         onDrawBehind {
             scale(if (layoutDirection == LayoutDirection.Rtl) -1f else 1f, 1f) {
                 drawPath(path, accent.copy(alpha = .45f), style = stroke)
+                if (part == TurnPart.Stop) {
+                    val half = 3.dp.toPx()
+                    val mid = (size.height - gap.roundToPx()) / 2
+                    drawLine(error, Offset(x - half, mid), Offset(x + half, mid), strokeWidth = 2 * half)
+                }
                 dot?.let { drawCircle(accent, if (part == TurnPart.Start) 2.dp.toPx() else 3.dp.toPx(), it) }
             }
         }

@@ -33,7 +33,7 @@ sealed interface ChatEntry {
     ) : ChatEntry
 
     @Serializable @SerialName("assistant")
-    data class Assistant(override val key: String, val text: String) : ChatEntry
+    data class Assistant(override val key: String, val text: String, val commentary: Boolean = false) : ChatEntry
 
     @Serializable @SerialName("thinking")
     data class Thinking(override val key: String, val text: String) : ChatEntry
@@ -262,11 +262,13 @@ data class ResultEntry(override val key: String, val callId: String, val result:
 /** Puts results on their calls, keeping the order the agent wrote the calls in. */
 fun joinResults(entries: List<ChatEntry>): List<ChatEntry> {
     val results = entries.filterIsInstance<ResultEntry>().associateBy { it.callId }
-    return entries.mapNotNull { e ->
-        when (e) {
-            is ChatEntry.Tool -> results[e.callId]?.let { e.copy(result = it.result) } ?: e
-            is ResultEntry -> null
-            else -> e
+    return buildList {
+        for (e in entries) when (e) {
+            is ChatEntry.Tool -> add(results[e.callId]?.let { e.copy(result = it.result) } ?: e)
+            is ResultEntry -> Unit
+            // Stopping several parallel tools produces one interruption per tool.
+            is ChatEntry.Notice -> if (e.text != ChatEntry.Notice.INTERRUPTED || (lastOrNull() as? ChatEntry.Notice)?.text != e.text) add(e)
+            else -> add(e)
         }
     }
 }
@@ -335,10 +337,10 @@ class CodexTranscriptParser : TranscriptParser {
         }
     }
 
-    private fun assistant(text: String?, id: String?, source: String, key: String): List<ChatEntry> {
+    private fun assistant(text: String?, id: String?, source: String, key: String, phase: String?): List<ChatEntry> {
         val shown = text?.trim().orEmpty()
         if (shown.isEmpty() || said.second(id, shown, source)) return emptyList()
-        return listOf(ChatEntry.Assistant(key, clipText(shown)))
+        return listOf(ChatEntry.Assistant(key, clipText(shown), commentary = phase == "commentary"))
     }
 
     private fun user(text: String?, key: String): List<ChatEntry> {
@@ -351,7 +353,7 @@ class CodexTranscriptParser : TranscriptParser {
         "item_completed" -> item(payload["item"].obj() ?: return emptyList(), key)
         // How versions before items wrote the same things.
         "user_message" -> user(payload["message"].str(), key)
-        "agent_message" -> assistant(payload["message"].str(), null, "item", key)
+        "agent_message" -> assistant(payload["message"].str(), null, "item", key, payload["phase"].str())
         "agent_reasoning" -> payload["text"].str()?.trim()?.takeIf { it.isNotEmpty() }?.let { listOf(ChatEntry.Thinking(key, clipText(it))) }.orEmpty()
         "turn_aborted" -> listOf(ChatEntry.Notice(key, ChatEntry.Notice.INTERRUPTED))
         else -> emptyList()
@@ -361,7 +363,7 @@ class CodexTranscriptParser : TranscriptParser {
         val id = item["id"].str() ?: key
         return when (item["type"].str()) {
             "UserMessage" -> user(contentText(item["content"]), key)
-            "AgentMessage" -> assistant(contentText(item["content"]), item["id"].str(), "item", key)
+            "AgentMessage" -> assistant(contentText(item["content"]), item["id"].str(), "item", key, item["phase"].str())
             "Reasoning" -> contentText(item["summary_text"]).trim().takeIf { it.isNotEmpty() }
                 ?.let { listOf(ChatEntry.Thinking(key, clipText(it))) }.orEmpty()
             "CommandExecution" -> {
@@ -400,7 +402,7 @@ class CodexTranscriptParser : TranscriptParser {
 
     private fun response(payload: JsonObject, key: String): List<ChatEntry> = when (payload["type"].str()) {
         // Only the agent's own words. What goes in as the user's turn is mostly context added for the model.
-        "message" -> if (payload["role"].str() == "assistant") assistant(contentText(payload["content"]), payload["id"].str(), "response", key) else emptyList()
+        "message" -> if (payload["role"].str() == "assistant") assistant(contentText(payload["content"]), payload["id"].str(), "response", key, payload["phase"].str()) else emptyList()
         "reasoning" -> contentText(payload["summary"]).trim().takeIf { it.isNotEmpty() }
             ?.let { listOf(ChatEntry.Thinking(key, clipText(it))) }.orEmpty()
         "function_call" -> {
@@ -454,6 +456,15 @@ class PiTranscriptParser(private val rip: Boolean = false) : TranscriptParser {
         }
     }
 
+    // Rip's Responses provider stores the phase inside a versioned JSON string. Other
+    // providers use opaque signatures, which give us no evidence that the reply is interim.
+    private fun commentary(block: JsonObject): Boolean {
+        val signature = block["textSignature"].str() ?: return false
+        if (!signature.startsWith('{') || signature.length > 4096) return false
+        val fields = runCatching { lenient.parseToJsonElement(signature).obj() }.getOrNull() ?: return false
+        return fields["v"].int() == 1 && fields["phase"].str() == "commentary"
+    }
+
     private fun message(message: JsonObject, key: String): List<ChatEntry> = when (message["role"].str()) {
         "user" -> {
             val text = contentText(message["content"].str()?.let(::JsonPrimitive) ?: textBlocks(message["content"])).trim()
@@ -464,7 +475,7 @@ class PiTranscriptParser(private val rip: Boolean = false) : TranscriptParser {
             val b = block.obj() ?: return@mapIndexedNotNull null
             val k = "$key:$i"
             when (b["type"].str()) {
-                "text" -> b["text"].str()?.trim()?.takeIf { it.isNotEmpty() }?.let { ChatEntry.Assistant(k, clipText(it)) }
+                "text" -> b["text"].str()?.trim()?.takeIf { it.isNotEmpty() }?.let { ChatEntry.Assistant(k, clipText(it), commentary(b)) }
                 "thinking" -> b["thinking"].str()?.trim()?.takeIf { it.isNotEmpty() }?.let { ChatEntry.Thinking(k, clipText(it)) }
                 "toolCall" -> ChatEntry.Tool(k, b["id"].str().orEmpty(), b["name"].str() ?: "tool", toolSummary(b["arguments"]), toolInput(b["arguments"]))
                 else -> null
@@ -474,17 +485,17 @@ class PiTranscriptParser(private val rip: Boolean = false) : TranscriptParser {
             "error" -> listOf(ChatEntry.Notice("$key:stop", ChatEntry.Notice.FAILED))
             else -> emptyList()
         }
-        "toolResult" -> listOf(
-            ResultEntry(
-                key,
-                message["toolCallId"].str().orEmpty(),
-                ToolResult(
-                    ok = (message["isError"] as? JsonPrimitive)?.booleanOrNull != true,
-                    output = clipOutput(contentText(textBlocks(message["content"]))),
-                    images = contentImages(message["content"]),
-                ),
-            ),
-        )
+        "toolResult" -> buildList {
+            val failed = (message["isError"] as? JsonPrimitive)?.booleanOrNull == true
+            val output = contentText(textBlocks(message["content"]))
+            val result = ToolResult(!failed, clipOutput(output), contentImages(message["content"]))
+            add(ResultEntry(key, message["toolCallId"].str().orEmpty(), result))
+            // Rip may stop during a tool without writing an aborted assistant message.
+            if (rip && failed && (output.trimEnd().substringAfterLast('\n') in setOf("Operation aborted", "Command aborted") ||
+                    output.startsWith("This call was cut off: rip was closed or killed before it had a result."))) {
+                add(ChatEntry.Notice("$key:stop", ChatEntry.Notice.INTERRUPTED))
+            }
+        }
         else -> emptyList()
     }
 
