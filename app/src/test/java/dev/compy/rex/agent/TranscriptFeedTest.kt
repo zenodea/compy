@@ -2,7 +2,11 @@ package dev.compy.rex.agent
 
 import dev.compy.rex.RexError
 import dev.compy.rex.ServerConfig
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import dev.compy.rex.ServerConnection
@@ -77,6 +81,74 @@ class TranscriptFeedTest {
         job.cancelAndJoin()
     }
 
+    @Test fun runShowsNewestThenBackfillsPastFailuresAndEmptyPages() = runBlocking {
+        var attempts = 0
+        val feed = feed { after, before ->
+            when {
+                after != null -> page(after, after)
+                before == null -> page(200, 300, "newest")
+                before == 200L && attempts++ == 0 -> throw RexError("disconnected", "offline", 0)
+                before == 200L -> page(100, 200)
+                before == 100L -> page(0, 100, "oldest")
+                else -> error("Unexpected offset $before")
+            }
+        }
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { feed.run() }
+        try {
+            assertEquals(listOf("newest"), feed.state.value.entries.map { (it as ChatEntry.User).text })
+            withTimeout(5000) {
+                feed.state.first { it.status is TranscriptFeed.Status.Failed }
+                feed.nudge()
+                val all = feed.state.first { it.status == TranscriptFeed.Status.Live && !it.hasOlder }
+                assertEquals(listOf("oldest", "newest"), all.entries.map { (it as ChatEntry.User).text })
+            }
+        } finally { job.cancelAndJoin() }
+    }
+
+    @Test fun cancellingRunCancelsThePendingBackfill() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val feed = feed { _, before ->
+            if (before == null) page(10, 20, "recent") else {
+                started.complete(Unit)
+                try { awaitCancellation() } finally { cancelled.complete(Unit) }
+            }
+        }
+        val job = launch { feed.run() }
+        try { withTimeout(5000) { started.await() } } finally { job.cancelAndJoin() }
+        assertTrue(cancelled.isCompleted)
+    }
+
+    @Test fun staleBackfillCannotBlockVerificationOrReplaceANewConversation() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val feed = feed { after, before ->
+            when {
+                before != null && started.isCompleted -> page(0, 10, "earlier", session = "other")
+                before != null -> {
+                    started.complete(Unit)
+                    release.await()
+                    page(0, 10, "stale")
+                }
+                !started.isCompleted -> page(10, 20, "recent")
+                after != null -> page(after, after, session = "other")
+                else -> page(10, 20, "replacement", session = "other")
+            }
+        }
+        val job = launch { feed.run() }
+        try {
+            withTimeout(5000) {
+                started.await()
+                val expected = feed.state.value.conversation!!
+                val error = runCatching { feed.verify(expected) }.exceptionOrNull()
+                assertEquals("chat_changed", (error as? RexError)?.code)
+                release.complete(Unit)
+                val current = feed.state.first { !it.hasOlder }
+                assertEquals(listOf("earlier", "replacement"), current.entries.map { (it as ChatEntry.User).text })
+            }
+        } finally { job.cancelAndJoin() }
+    }
+
     @Test
     fun aBoundedSearchCanContinuePastPagesWithNoMessages() = runBlocking {
         val feed = feed { after, before ->
@@ -106,7 +178,6 @@ class TranscriptFeedTest {
         }
         val state = feed.readAll()
         assertEquals(2, reads)
-        assertFalse(state.loadingOlder)
         assertFalse(state.hasOlder)
         assertTrue(state.partial)
     }

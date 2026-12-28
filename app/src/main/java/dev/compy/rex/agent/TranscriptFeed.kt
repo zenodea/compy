@@ -1,11 +1,16 @@
 package dev.compy.rex.agent
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -21,8 +26,8 @@ import dev.compy.rex.str
 
 /**
  * Keeps one pane's agent conversation up to date by reading its transcript through the host's
- * compy_transcript action: the newest lines first, then whatever is added, and older lines on
- * request. It reads only while [run] runs, which the chat view does while it is on screen.
+ * compy_transcript action: the newest lines first, then live updates alongside a paced
+ * backfill while the chat view is on screen.
  */
 class TranscriptFeed(
     private val connection: ServerConnection,
@@ -54,7 +59,6 @@ class TranscriptFeed(
         val agent: String? = null,
         val entries: List<ChatEntry> = emptyList(),
         val hasOlder: Boolean = false,
-        val loadingOlder: Boolean = false,
         /** Older messages exist but cannot fit in the feed. */
         val trimmed: Boolean = false,
         /** The version of the host's compy.lua, from its last answer. */
@@ -70,6 +74,7 @@ class TranscriptFeed(
     val state: StateFlow<State> = _state.asStateFlow()
 
     private val lock = Mutex()
+    private val olderLock = Mutex()
     private var conversation: Conversation? = null
     private var parser: TranscriptParser? = null
     private var start = 0L
@@ -108,9 +113,24 @@ class TranscriptFeed(
     }
 
     /** Reads until cancelled: every [POLL_MS], or sooner after [nudge]. */
-    suspend fun run(onChecked: () -> Unit = {}) {
+    suspend fun run(onChecked: () -> Unit = {}): Unit = coroutineScope {
         poll(reopening = true)
         onChecked()
+        launch(Dispatchers.Default) {
+            var current: Conversation? = null
+            var reads = 0
+            while (true) {
+                val live = state.first {
+                    it.status == Status.Live && it.hasOlder && (it.conversation !== current || reads < MAX_READS)
+                }
+                if (live.conversation !== current) {
+                    current = live.conversation
+                    reads = 0
+                }
+                delay(BACKFILL_MS)
+                if (loadOlder(current)) reads++
+            }
+        }
         while (true) {
             withTimeoutOrNull(POLL_MS) { nudges.receive() }
             poll()
@@ -139,7 +159,7 @@ class TranscriptFeed(
         if (reopening) _state.value = State()
         // Twice at most: a read that finds a new session starts over from the newest lines.
         repeat(2) {
-            val result = fetch(after = if (conversation != null) stop else null) ?: return@withLock
+            val result = validate(fetch(after = if (conversation != null) stop else null)) ?: return@withLock
             val next = result.conversationFor(blockId) ?: return@withLock unverified()
             val chunkStart = result["start"].long() ?: 0L
             // A new session (after /clear), or a transcript that shrank.
@@ -168,20 +188,24 @@ class TranscriptFeed(
         }
     }
 
-    /** Reads the lines before the oldest ones loaded. */
-    suspend fun loadOlder() = lock.withLock {
-        // Search, scroll and save may ask at once. Check the cursor only after the previous read.
-        if (start <= 0 || trimmed) return@withLock
-        _state.update { it.copy(loadingOlder = true) }
-        try {
-            val result = fetch(before = start) ?: return@withLock
+    /** Serialize with saves, but don't hold up live reads or send verification on the network. */
+    private suspend fun loadOlder(expected: Conversation?): Boolean = olderLock.withLock {
+        val before = lock.withLock {
+            if (conversation !== expected || state.value.status != Status.Live || !state.value.hasOlder) return false
+            start
+        }
+        val response = fetch(before = before)
+        lock.withLock {
+            // A reset creates a new conversation instance even if the host reused its ID.
+            if (conversation !== expected || trimmed || state.value.status != Status.Live) return false
+            val result = validate(response) ?: return false
             if (result.conversationFor(blockId) != conversation) {
                 unverified()
                 nudge()
-                return@withLock
+                return false
             }
-            val next = result["start"].long() ?: 0L
-            if (next >= start) {
+            val next = result["start"].long()
+            if (next == null || next < 0 || next >= before || result["stop"].long() != before) {
                 // The host can return an empty page at the same offset for a very long line.
                 trimmed = true
             } else {
@@ -194,8 +218,7 @@ class TranscriptFeed(
                 raw = older.takeLast(room) + raw
             }
             publish(result)
-        } finally {
-            _state.update { it.copy(loadingOlder = false) }
+            true
         }
     }
 
@@ -203,10 +226,10 @@ class TranscriptFeed(
      * Reads the newest lines and then back towards the start, for search and offline copies.
      * It stops at the start, at the most entries a feed keeps, or after [maxReads] reads.
      */
-    suspend fun readAll(maxReads: Int = 60): State {
+    suspend fun readAll(maxReads: Int = MAX_READS): State {
         poll()
-        var reads = 0
-        while (_state.value.status == Status.Live && _state.value.hasOlder && reads++ < maxReads) loadOlder()
+        val expected = state.value.conversation
+        repeat(maxReads) { if (!state.value.hasOlder || !loadOlder(expected)) return _state.value }
         return _state.value
     }
 
@@ -238,14 +261,17 @@ class TranscriptFeed(
         _state.value = State(status = Status.Unverified)
     }
 
-    /** One read. Returns null, after setting the status, when there is nothing to show. */
-    private suspend fun fetch(after: Long? = null, before: Long? = null): JsonObject? {
-        val result = try {
-            readPage(after, before)
-        } catch (e: TimeoutCancellationException) {
-            return failed("The host took too long to answer")
-        } catch (e: RexError) {
-            return if (e.code == "not_found") notInstalled() else failed(e.message ?: "Couldn't read the conversation")
+    private suspend fun fetch(after: Long? = null, before: Long? = null) =
+        runCatching { readPage(after, before) }.onFailure {
+            if (it !is TimeoutCancellationException && it !is RexError) throw it
+        }
+
+    /** Apply errors only after confirming this response still belongs to the current feed. */
+    private fun validate(response: Result<JsonObject?>): JsonObject? {
+        val result = response.getOrElse { e ->
+            if (e is RexError && e.code == "not_found") return notInstalled()
+            if (e is TimeoutCancellationException) return failed("The host took too long to answer")
+            return failed(e.message ?: "Couldn't read the conversation")
         }
         if (result == null) return failed("The host sent no conversation")
         if ((result["version"].int() ?: 0) < VERIFIED_VERSION) {
@@ -278,6 +304,8 @@ class TranscriptFeed(
         const val COMPY_LUA_VERSION = 5
         internal const val VERIFIED_VERSION = 5
         private const val POLL_MS = 1_500L
+        private const val BACKFILL_MS = 200L
+        private const val MAX_READS = 60
         private const val MAX_ENTRIES = 4_000
         private const val IMAGE_CACHE_BYTES = 16 * 1024 * 1024
     }
