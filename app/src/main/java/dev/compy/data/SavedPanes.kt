@@ -2,20 +2,26 @@ package dev.compy.data
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 /** A pane kept on the phone to read without a connection. */
 @Serializable
 data class SavedPane(
-    val id: String,
+    /** Each revision gets a new file. Older apps still find it under the index's "id". */
+    @SerialName("id") internal val fileId: String,
     val title: String,
     /** Where it was: the server, the session and the folder. */
     val where: String,
@@ -26,6 +32,12 @@ data class SavedPane(
     val bytes: Long,
     /** Earlier messages didn't fit or weren't all read from the host. */
     val partialChat: Boolean = false,
+    /** Stable across refreshes. Old snapshots used the file name for both. */
+    @SerialName("paneId") val id: String = fileId,
+    /** Opaque keys for the host/session/block and, for chats, the verified conversation. */
+    val source: String? = null,
+    val conversation: String? = null,
+    val updating: Boolean = false,
 ) {
     companion object {
         const val CHAT = "chat"
@@ -50,8 +62,10 @@ class SavedPaneStore(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val serializer = ListSerializer(SavedPane.serializer())
     private val index = File(dir, "index.json")
     private val _list = MutableStateFlow<List<SavedPane>>(emptyList())
+    private var loaded = false
 
     /** Newest first. */
     val list: StateFlow<List<SavedPane>> = _list.asStateFlow()
@@ -59,62 +73,123 @@ class SavedPaneStore(
     /** How much the saved panes take on the phone. */
     val totalBytes: Long get() = _list.value.sumOf { it.bytes }
 
-    private fun file(id: String) = File(dir, "$id.gz")
+    private fun file(pane: SavedPane) = File(dir, "${pane.fileId}.gz")
 
     /** Reads the list from the phone and tidies up after anything that went wrong before. */
     @Synchronized
     fun load() {
-        val listed = runCatching { json.decodeFromString(ListSerializer(SavedPane.serializer()), index.readText()) }.getOrDefault(emptyList())
-        // A pane whose file is gone can't be opened, and a file nothing lists can't be reached.
-        val present = listed.filter { file(it.id).isFile }
-        val names = present.map { "${it.id}.gz" }.toSet() + index.name
+        val listed = try {
+            if (index.exists()) json.decodeFromString(serializer, index.readText()) else emptyList()
+        } catch (_: IOException) {
+            return // A transient read failure isn't an empty index.
+        } catch (_: SerializationException) {
+            emptyList()
+        }
+        val present = listed.filter { KEY.matches(it.fileId) && file(it).isFile }
+        val panes = kept(present.sortedByDescending { it.savedAt })
+        _list.value = panes
+        loaded = true
+        if (panes != listed && !writeIndex(panes)) return
+        val names = panes.map { file(it).name }.toSet() + index.name
         dir.listFiles()?.forEach { if (it.name !in names) it.delete() }
-        _list.value = kept(present.sortedByDescending { it.savedAt })
-        if (_list.value != listed) writeIndex()
     }
 
-    /**
-     * Saves [content] under a new entry and makes room for it by dropping the oldest. Null when
-     * it is too large to keep or the phone couldn't write it.
-     */
+    // Startup loads in the background. A save that wins that race must not replace the old list.
+    private fun ready(): Boolean {
+        if (!loaded) load()
+        return loaded
+    }
+
+    /** A one-off snapshot, or an explicit opt-in to keep this source up to date. */
     @Synchronized
-    fun save(title: String, where: String, kind: String, content: ByteArray, partialChat: Boolean = false): SavedPane? {
+    fun save(
+        title: String,
+        where: String,
+        kind: String,
+        content: ByteArray,
+        partialChat: Boolean = false,
+        source: String? = null,
+        conversation: String? = null,
+    ): SavedPane? {
+        if (content.isEmpty() || maxCount < 1 || !ready()) return null
+        if (kind != SavedPane.CHAT && kind != SavedPane.TERMINAL) return null
+        if (source != null && !KEY.matches(source)) return null
+        if (kind == SavedPane.CHAT && source != null) {
+            if (conversation == null || !KEY.matches(conversation)) return null
+        } else if (conversation != null) return null
+        val previous = _list.value.firstOrNull {
+            source != null && it.source == source && it.kind == kind && it.conversation == conversation
+        }
         val packed = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(content) } }.toByteArray()
         if (packed.size > maxOne || packed.size > maxBytes) return null
-        val pane = SavedPane(UUID.randomUUID().toString(), title, where, kind, now(), packed.size.toLong(), partialChat)
-        val written = runCatching {
-            dir.mkdirs()
-            file(pane.id).writeBytes(packed)
-        }.isSuccess
-        if (!written) {
-            file(pane.id).delete()
-            return null
+        if (previous != null && previous.updating && previous.title == title && previous.where == where &&
+            previous.partialChat == partialChat && previous.bytes == packed.size.toLong() &&
+            runCatching { file(previous).readBytes().contentEquals(packed) }.getOrDefault(false)
+        ) return previous
+
+        val fileId = UUID.randomUUID().toString()
+        val pane = SavedPane(
+            fileId, title, where, kind, now(), packed.size.toLong(), partialChat,
+            id = previous?.id ?: fileId, source = source, conversation = conversation, updating = source != null,
+        )
+        // Switching kind or starting a new chat leaves the previous copy as a snapshot.
+        val others = _list.value.filterNot { it.id == pane.id }.map {
+            if (it.updating && it.source == source) it.copy(updating = false) else it
         }
-        _list.value = kept(listOf(pane) + _list.value)
-        writeIndex()
-        return pane
+        val written = try {
+            dir.mkdirs()
+            file(pane).writeSynced(packed)
+            commit(kept(listOf(pane) + others))
+        } catch (_: IOException) {
+            false
+        }
+        if (!written) file(pane).delete()
+        return if (written) pane else null
+    }
+
+    /** Only publish a background read if the exact revision it started from is still enabled. */
+    @Synchronized
+    fun refresh(
+        expected: SavedPane,
+        title: String,
+        where: String,
+        content: ByteArray,
+        conversation: String?,
+        partialChat: Boolean = false,
+    ): SavedPane? {
+        if (!expected.updating || expected.source == null || expected.conversation != conversation) return null
+        if (!ready() || expected !in _list.value) return null
+        return save(title, where, expected.kind, content, partialChat, expected.source, conversation)
+    }
+
+    /** Stop refreshing, retaining the last copy and its identity for a later opt-in. */
+    @Synchronized
+    fun disable(id: String): Boolean {
+        if (!ready()) return false
+        val pane = _list.value.firstOrNull { it.id == id } ?: return false
+        return !pane.updating || commit(_list.value.map { if (it == pane) it.copy(updating = false) else it })
     }
 
     /** What was saved, or null when it is gone or can't be read. */
-    fun read(id: String): ByteArray? = runCatching {
-        GZIPInputStream(file(id).inputStream()).use { it.readBytes() }
-    }.getOrNull()
+    @Synchronized
+    fun read(id: String): ByteArray? {
+        if (!ready()) return null
+        val pane = _list.value.firstOrNull { it.id == id } ?: return null
+        return runCatching {
+            file(pane).inputStream().use { input -> GZIPInputStream(input).use { it.readBytes() } }
+        }.getOrNull()
+    }
 
     @Synchronized
     fun delete(id: String) {
-        file(id).delete()
-        _list.value = _list.value.filter { it.id != id }
-        writeIndex()
+        if (ready()) commit(_list.value.filterNot { it.id == id })
     }
 
     @Synchronized
     fun deleteAll() {
-        _list.value.forEach { file(it.id).delete() }
-        _list.value = emptyList()
-        writeIndex()
+        if (ready()) commit(emptyList())
     }
 
-    /** The newest panes that fit the limits. The files of the rest are deleted. */
     private fun kept(newestFirst: List<SavedPane>): List<SavedPane> {
         val keep = mutableListOf<SavedPane>()
         var total = 0L
@@ -122,29 +197,39 @@ class SavedPaneStore(
             if (keep.size < maxCount && total + pane.bytes <= maxBytes) {
                 keep += pane
                 total += pane.bytes
-            } else {
-                file(pane.id).delete()
             }
         }
         return keep
     }
 
-    private fun writeIndex() {
-        runCatching {
-            dir.mkdirs()
-            // Written beside and moved into place, so a write that is cut short leaves the old list.
-            val draft = File(dir, "index.json.new")
-            draft.writeText(json.encodeToString(ListSerializer(SavedPane.serializer()), _list.value))
-            if (!draft.renameTo(index)) {
-                index.writeText(draft.readText())
-                draft.delete()
-            }
-        }
+    // The index switch commits both metadata and bytes. Only then can old files be removed.
+    private fun commit(panes: List<SavedPane>): Boolean {
+        if (!writeIndex(panes)) return false
+        val previous = _list.value
+        _list.value = panes
+        val files = panes.map { it.fileId }.toSet()
+        previous.filterNot { it.fileId in files }.forEach { file(it).delete() }
+        return true
+    }
+
+    private fun File.writeSynced(bytes: ByteArray) = outputStream().use {
+        it.write(bytes)
+        it.fd.sync()
+    }
+
+    private fun writeIndex(panes: List<SavedPane>): Boolean = try {
+        val draft = File(dir, "index.json.new")
+        draft.writeSynced(json.encodeToString(serializer, panes).toByteArray())
+        Files.move(draft.toPath(), index.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        true
+    } catch (_: IOException) {
+        false
     }
 
     companion object {
         const val MAX_COUNT = 40
         const val MAX_BYTES = 64_000_000L
         const val MAX_ONE = 16_000_000L
+        private val KEY = Regex("[A-Za-z0-9_-]{1,128}")
     }
 }
