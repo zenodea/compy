@@ -11,8 +11,8 @@ import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.border
-import androidx.compose.material.icons.rounded.BookmarkAdded
-import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
@@ -912,36 +912,23 @@ private fun CompactTopBar(
     }
 }
 
-/**
- * Keeps the pane that has the keyboard on the phone to read offline: an agent's as its
- * conversation, any other as its terminal. Held, it opens the panes saved so far. It shows a
- * tick for a moment once the pane is saved.
- */
+/** Tap to keep the focused pane up to date offline. Hold to browse all saved copies. */
 @Composable
 private fun SaveButton(controller: WorkspaceController, onOpenSaved: () -> Unit, filled: Boolean) {
     if (controller.readingMarkdown(controller.focusedBlockId)) return
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHaptics.current
-    var saved by remember { mutableStateOf(false) }
-    LaunchedEffect(saved) {
-        if (saved) {
-            delay(1800)
-            saved = false
-        }
-    }
+    val block = controller.focusedBlockId ?: return
+    val saved = controller.offline.active(block)
     RoundButton(
-        if (saved) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
-        if (saved) "Saved" else "Save this pane to read offline. Hold to open saved panes.",
+        if (saved != null) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+        if (saved != null) "Stop offline updates. Hold to open saved panes." else "Keep offline. Hold to open saved panes.",
         filled = filled,
-        tint = if (saved) scheme.primary else if (filled) scheme.onSurface else scheme.onSurfaceVariant,
+        tint = if (saved != null) scheme.primary else if (filled) scheme.onSurface else scheme.onSurfaceVariant,
         // The long press makes its own vibration.
         onLongClick = onOpenSaved,
     ) {
-        val block = controller.focusedBlockId ?: return@RoundButton
-        controller.savePane(block) {
-            saved = true
-            haptics.confirm()
-        }
+        controller.offline.toggle(block, saved) { haptics.confirm() }
     }
 }
 

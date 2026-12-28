@@ -142,7 +142,7 @@ private fun SavedList(app: AppState, all: List<SavedPane>, onOpen: (String) -> U
             if (result == SnackbarResult.ActionPerformed) {
                 haptics.confirm()
             } else {
-                withContext(Dispatchers.IO) { app.saved.delete(pane.id) }
+                withContext(Dispatchers.IO) { app.saved.delete(pane.id, pane.fileId) }
             }
             deleting.update { it - pane.id }
         }
@@ -194,7 +194,8 @@ private fun SavedList(app: AppState, all: List<SavedPane>, onOpen: (String) -> U
                                         Text("Recent messages only", style = MaterialTheme.typography.labelSmall, color = scheme.primary)
                                     }
                                     Text(
-                                        "${savedWhen(context, pane.savedAt)} · ${Formatter.formatShortFileSize(context, pane.bytes)}",
+                                        (if (pane.updating) "Auto-save on · " else "") +
+                                            "${savedWhen(context, pane.savedAt)} · ${Formatter.formatShortFileSize(context, pane.bytes)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = scheme.onSurfaceVariant,
                                     )

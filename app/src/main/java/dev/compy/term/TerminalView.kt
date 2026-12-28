@@ -719,7 +719,13 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
     private val blinks get() = look.cursorBlink && meta[GhosttyTerminal.META_CURSOR_BLINK] != 0 && paneFocused
 
     /** The whole terminal as bytes that can be kept and read back, or null when it can't be taken just now. */
-    fun snapshot(): ByteArray? = session?.terminal?.snapshot()
+    fun snapshot(): ByteArray? {
+        // A fallback contains only the visible screen. Don't replace saved scrollback with it.
+        val stream = session as? TerminalSession ?: return null
+        val terminal = stream.terminal ?: return null
+        if (stream.state != TerminalSession.State.Live || stream.usedFallback) return null
+        return terminal.snapshot()?.takeIf { stream.terminal === terminal && !stream.usedFallback }
+    }
 
     /** The pane as a picture, as it looks now, for sharing. Null before it has a size. */
     fun picture(): android.graphics.Bitmap? {

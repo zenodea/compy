@@ -175,6 +175,18 @@ class SavedPaneStoreTest {
     }
 
     @Test
+    fun delayedDeletionCannotRemoveANewOptIn() {
+        val s = store()
+        val old = s.save("term", "", SavedPane.TERMINAL, byteArrayOf(1), source = "pane")!!
+        s.disable(old.id)
+        val enabled = s.save("term", "", SavedPane.TERMINAL, byteArrayOf(2), source = "pane")!!
+        s.delete(old.id, old.fileId)
+        assertEquals(enabled, s.list.value.single())
+        s.delete(enabled.id, enabled.fileId)
+        assertTrue(s.list.value.isEmpty())
+    }
+
+    @Test
     fun deletesOneOrAll() {
         val s = store()
         val a = s.save("a", "", SavedPane.CHAT, "a".toByteArray())!!

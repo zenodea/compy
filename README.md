@@ -32,6 +32,10 @@ or a tablet, with live terminals drawn through libghostty-vt.
   a full HTTP(S) URL in the pane. This is separate from **File browser**.
 - **Terminal controls.** Tap **⌘** at the bottom left of the focused terminal for commands or
   the keyboard at the bottom right to type. Extra keys appear only with the on-screen keyboard.
+- **Keep offline.** Tap the bookmark to save the pane and refresh its copy while it’s open and
+  connected. Tap again to stop updates without deleting the copy. Hold the bookmark to open
+  Saved panes. A different conversation needs its own bookmark. The phone keeps up to 40 copies
+  within 64 MB, dropping older copies to make room.
 - **App colors.** Pick a theme under **Settings → Appearance → App colors** to keep the same
   interface colors across hosts, or match the terminal.
 - **A keyboard works as it does on a computer.** With one attached, the keys your Rex config

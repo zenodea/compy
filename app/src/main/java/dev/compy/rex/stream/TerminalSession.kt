@@ -99,6 +99,9 @@ class TerminalSession(
     private var token: ByteArray? = null
     private var nonce: ULong = 0u
     private var received = 0L
+    /** Monotonic across reconnects; offline copies need no new snapshot while output is idle. */
+    @Volatile internal var changeNumber = 0L
+        private set
     private var generation = 0
     private var retryJob: Job? = null
     private var retries = 0
@@ -309,10 +312,11 @@ class TerminalSession(
                         parser = TerminalStreamParser(
                             nonce,
                             onSnapshot = ::handleSnapshot,
-                            onOutput = { d, o, l -> terminal?.write(d, o, l) },
+                            onOutput = { d, o, l -> terminal?.write(d, o, l); changeNumber++ },
                             onMessage = ::handleMessage,
                         )
                     }
+                    changeNumber++
                     state = State.Live
                 }
                 REJECT -> {
@@ -370,8 +374,8 @@ class TerminalSession(
         val old = terminal
         val decoded = GhosttyTerminal.fromSnapshot(bytes, len)
         if (decoded != null) {
-            usedFallback = false
             terminal = decoded
+            usedFallback = false
         } else {
             usedFallback = true
             terminal = GhosttyTerminal.create(maxOf(cols, 80), maxOf(rows, 24))

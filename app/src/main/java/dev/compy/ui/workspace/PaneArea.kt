@@ -1297,6 +1297,7 @@ fun TerminalPane(
     val haptics = LocalHaptics.current
     val agent = controller.hasChatAgent(blockId)
     val chat = agent && app.chatShown(blockId, settings)
+    if (!leaving) controller.offline.Refresh(blockId, session, agent, chat)
     val keyboard = LocalSoftwareKeyboardController.current
     val terminalLook = remember(settings) { settings.terminalLook() }
     // A pane that is still connecting shows the color its terminal will have.

@@ -160,6 +160,7 @@ fun CommandPalette(
     val paneCount = window?.blocks?.size ?: 0
     val zoomed = window?.zoomedBlockId != null
     val moves = paneCommands(controller, window, onGoTo, onRename, onMessage)
+    val offline = focused?.let { controller.offline.active(it) }
     val own = buildList {
         fun add(title: String, search: String = "", action: () -> Unit) {
             add(Command("compy|$title", "This terminal", title, searchText = search) {
@@ -193,7 +194,9 @@ fun CommandPalette(
                 }
             }
             if (!reading) {
-                add("Save this pane to read offline", "history keep archive download export later") { controller.savePane(block) }
+                add(if (offline == null) "Keep this pane offline" else "Stop offline updates", "save history keep archive download export later") {
+                    controller.offline.toggle(block, offline)
+                }
                 add("Share a picture of this pane", "screenshot image send export") { controller.sharePicture(block) }
             }
             if (window?.isShell(block) == true) {

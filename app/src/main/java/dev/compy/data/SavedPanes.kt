@@ -164,9 +164,10 @@ class SavedPaneStore(
 
     /** Stop refreshing, retaining the last copy and its identity for a later opt-in. */
     @Synchronized
-    fun disable(id: String): Boolean {
+    fun disable(id: String, expectedFile: String? = null): Boolean {
         if (!ready()) return false
         val pane = _list.value.firstOrNull { it.id == id } ?: return false
+        if (expectedFile != null && (pane.fileId != expectedFile || !pane.updating)) return false
         return !pane.updating || commit(_list.value.map { if (it == pane) it.copy(updating = false) else it })
     }
 
@@ -181,8 +182,11 @@ class SavedPaneStore(
     }
 
     @Synchronized
-    fun delete(id: String) {
-        if (ready()) commit(_list.value.filterNot { it.id == id })
+    fun delete(id: String, expectedFile: String? = null) {
+        if (!ready()) return
+        // A new opt-in during the Undo window can reuse the logical ID, not the file.
+        if (expectedFile != null && _list.value.none { it.id == id && it.fileId == expectedFile }) return
+        commit(_list.value.filterNot { it.id == id })
     }
 
     @Synchronized
