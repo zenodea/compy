@@ -79,12 +79,12 @@ internal fun ActivityGroup(entries: List<ChatEntry>, render: @Composable (ChatEn
     Column(Modifier.fillMaxWidth()) {
         DisableSelection {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+                Modifier.fillMaxWidth().activityMarker().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                     .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
                     .clickable(role = Role.Button, onClickLabel = if (expanded) "Collapse activity" else "Expand activity") {
                         expanded = !expanded
                     }
-                    .padding(horizontal = 10.dp),
+                    .padding(end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -105,7 +105,7 @@ internal fun ActivityGroup(entries: List<ChatEntry>, render: @Composable (ChatEn
             }
         }
         ActivityDetails(expanded) {
-            Column(Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (entry in entries) key(entry.key) { render(entry) }
             }
         }

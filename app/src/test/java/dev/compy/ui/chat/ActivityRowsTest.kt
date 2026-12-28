@@ -39,6 +39,25 @@ class ActivityRowsTest {
     }
 
     @Test
+    fun oneRailPerPromptWhetherActivityIsGroupedOrSplit() {
+        val turns = listOf(ChatEntry.User("a", "check"), ChatEntry.Assistant("b", "Checking"),
+            ChatEntry.Thinking("c", "looking"), tool("d"), tool("e"), ChatEntry.Assistant("f", "done"),
+            ChatEntry.User("g", "more"), tool("h"), ChatEntry.User("i", "waiting"))
+        assertEquals(listOf(TurnPart.Start, TurnPart.Through, TurnPart.Through, TurnPart.Reply,
+            TurnPart.Start, TurnPart.ActivityEnd, TurnPart.None), turnParts(groupActivity(turns)))
+        assertEquals(listOf(TurnPart.Start, TurnPart.Through, TurnPart.Through, TurnPart.Through,
+            TurnPart.Through, TurnPart.Reply, TurnPart.Start, TurnPart.ActivityEnd, TurnPart.None),
+            turnParts(turns.map { listOf(it) }))
+    }
+
+    @Test
+    fun noLineCrossesAnUnrelatedMessageOrStartsInPartialHistory() {
+        val turns = listOf(tool("a"), ChatEntry.Assistant("b", "partial"), ChatEntry.User("c", "first"),
+            ChatEntry.User("d", "second"), ChatEntry.Notice("e", "Compacted"), ChatEntry.Assistant("f", "new"))
+        assertTrue(turnParts(groupActivity(turns)).all { it == TurnPart.None })
+    }
+
+    @Test
     fun fileLabelsKeepTheFilenameWithoutShorteningOtherArguments() {
         val call = tool("1")
         assertEquals("Agent Chat.kt", toolLabel(call))

@@ -57,7 +57,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -590,6 +591,7 @@ private fun Conversation(
         return
     }
     val scheme = MaterialTheme.colorScheme
+    val parts = remember(rows) { turnParts(rows) }
     val selection = rememberSelectionState()
     SelectionContainer(selection, modifier.appendTextContextMenuComponents {
         if (onQuote != null) item(key = "quote", label = "Quote and reply") {
@@ -604,7 +606,6 @@ private fun Conversation(
             // Top anchoring keeps the tapped header still as its contents grow below it.
             // Room at the top for the buttons in the pane's corner.
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topPadding, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize().drawWithCache {
                 val edge = minOf(18.dp.toPx(), size.height / 2)
                 val clear = scheme.surface.copy(alpha = 0f)
@@ -617,9 +618,11 @@ private fun Conversation(
                 }
             },
         ) {
-            items(rows, key = { it.first().key }) { group ->
+            itemsIndexed(rows, key = { _, group -> group.first().key }) { index, group ->
                 val entry = group.first()
-                // The match a search is on has a line around it.
+                val part = parts[index]
+                val unread = entry.key == firstUnread
+                val anchors = remember(unread) { TurnAnchors() }
                 val found = entry.key == current
                 Column(
                     // The disclosure itself animates height. A placement spring would chase it each frame.
@@ -627,18 +630,17 @@ private fun Conversation(
                         fadeInSpec = Motion.enter(Motion.SHORT),
                         placementSpec = null,
                         fadeOutSpec = Motion.exit(),
-                    ) then if (found) {
-                        Modifier.clip(RoundedCornerShape(12.dp)).background(scheme.primary.copy(alpha = 0.12f)).padding(4.dp)
-                    } else {
-                        Modifier
-                    },
+                    ).turnLine(part, anchors).then(
+                        if (found) Modifier.background(scheme.primary.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                        else Modifier,
+                    ),
                 ) {
-                    if (entry.key == firstUnread) DisableSelection {
-                        Text("New messages", Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    if (unread) DisableSelection {
+                        Text("New messages", Modifier.fillMaxWidth().onSizeChanged { anchors.labelHeight.intValue = it.height }.padding(vertical = 6.dp),
                             style = MaterialTheme.typography.labelMedium, color = scheme.primary, textAlign = TextAlign.Center)
                     }
                     if (group.size > 1) ActivityGroup(group) { Entry(feed, it, onOpenImage) }
-                    else Entry(feed, entry, onOpenImage, onQuote, if (found) query else "")
+                    else Entry(feed, entry, onOpenImage, onQuote, if (found) query else "", part, anchors)
                 }
             }
             item { Spacer(Modifier.height(1.dp)) }
@@ -690,14 +692,16 @@ internal fun CopyButton(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun Entry(feed: TranscriptFeed?, entry: ChatEntry, onOpenImage: (ChatImage) -> Unit,
-                  onQuote: ((String) -> Unit)? = null, highlight: String = "") {
+                  onQuote: ((String) -> Unit)? = null, highlight: String = "",
+                  part: TurnPart = TurnPart.None, anchors: TurnAnchors? = null) {
     val scheme = MaterialTheme.colorScheme
     when (entry) {
         is ChatEntry.User -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Surface(
                 shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
                 color = scheme.primaryContainer,
-                modifier = Modifier.widthIn(max = 520.dp).padding(start = 40.dp),
+                modifier = Modifier.widthIn(max = 520.dp).padding(start = 40.dp)
+                    .onSizeChanged { anchors?.bubbleWidth?.intValue = it.width },
             ) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (entry.text.isNotEmpty()) {
@@ -709,7 +713,7 @@ private fun Entry(feed: TranscriptFeed?, entry: ChatEntry, onOpenImage: (ChatIma
                 }
             }
         }
-        is ChatEntry.Assistant -> Column {
+        is ChatEntry.Assistant -> Column(Modifier.padding(start = if (part == TurnPart.None) 0.dp else TurnInset)) {
             MarkdownText(entry.text, scheme.onSurface, Modifier.fillMaxWidth().padding(end = 8.dp), highlight)
             // Not part of what a finger selects, or it would be picked up with the message's text.
             DisableSelection {
@@ -726,7 +730,7 @@ private fun Entry(feed: TranscriptFeed?, entry: ChatEntry, onOpenImage: (ChatIma
             ToolRow(entry)
             // What the agent looked at, shown without opening the row.
             entry.result?.images?.takeIf { it.isNotEmpty() }?.let {
-                if (feed != null) ChatImageRow(feed, it, onOpenImage, Modifier.padding(start = 28.dp)) else PicturesNote(it.size, Modifier.padding(start = 28.dp))
+                if (feed != null) ChatImageRow(feed, it, onOpenImage, Modifier.padding(start = TurnInset + 28.dp)) else PicturesNote(it.size, Modifier.padding(start = TurnInset + 28.dp))
             }
         }
         is ChatEntry.Notice -> Text(
@@ -770,15 +774,11 @@ private fun Expandable(
 ) {
     val scheme = MaterialTheme.colorScheme
     var open by rememberSaveable { mutableStateOf(false) }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(scheme.surfaceContainer)
-            .padding(horizontal = 10.dp),
-    ) {
+    Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 42.dp).clickable(enabled = detail != null) { open = !open },
+            Modifier.fillMaxWidth().activityMarker().heightIn(min = 42.dp)
+                .clip(RoundedCornerShape(10.dp)).background(scheme.surfaceContainer)
+                .clickable(enabled = detail != null) { open = !open }.padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(icon, null, Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
@@ -797,7 +797,7 @@ private fun Expandable(
             if (detail != null) ActivityChevron(open)
         }
         if (detail != null) ActivityDetails(open) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+            Row(Modifier.fillMaxWidth().padding(start = TurnInset + 6.dp, end = 6.dp, bottom = 10.dp)) {
                 Text(
                     detail,
                     Modifier.weight(1f).heightIn(max = 420.dp)
