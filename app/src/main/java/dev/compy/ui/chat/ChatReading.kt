@@ -9,6 +9,20 @@ internal class ChatReading {
     var seen: String? = null
 }
 
+/** A search or Show all row may now be inside a shorter, folded activity group. */
+internal fun List<List<ChatEntry>>.readingPosition(key: String, offset: Int): Pair<Int, Int>? {
+    val index = indexOfFirst { row -> row.any { it.key == key } }
+    if (index < 0) return null
+    return index to if (this[index].first().key == key) offset else 0
+}
+
+/** Match ordinals change as new replies arrive. Keep the selected message until it disappears. */
+internal data class ChatMatches(val keys: List<String>, val at: Int = 0) {
+    val current get() = keys.getOrNull(at)
+    fun refresh(next: List<String>): ChatMatches = ChatMatches(next, next.indexOf(current).coerceAtLeast(0))
+    fun move(delta: Int): ChatMatches = if (at + delta in keys.indices) copy(at = at + delta) else this
+}
+
 /** Prompt indices are in display order. An index between two prompts can jump either way. */
 internal fun promptNeighbors(prompts: List<Int>, from: Int): Pair<Int?, Int?> {
     val hit = prompts.binarySearch(from)

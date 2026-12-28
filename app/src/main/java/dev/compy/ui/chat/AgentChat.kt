@@ -18,7 +18,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -299,35 +299,35 @@ internal fun ChatBody(
     val rows = remember(entries, showAll) {
         if (showAll) entries.map { listOf(it) } else groupActivity(entries)
     }
-    // A tool visible during search or Show all can be inside a folded group on return.
+    var query by rememberSaveable { mutableStateOf("") }
+    val finding = searching && query.isNotBlank()
+    val visibleRows = remember(rows, finding) { if (finding) entries.map { listOf(it) } else rows }
     val start = remember(reading) {
-        reading?.anchor?.let { key -> rows.indexOfFirst { row -> row.any { it.key == key } } } ?: -1
+        reading?.anchor?.let { visibleRows.readingPosition(it, reading.offset) }
     }
     // The trailing spacer is a stable end target even when the last message is taller than the screen.
-    val list = rememberLazyListState(if (start < 0) rows.size else start, if (start >= 0) reading?.offset ?: 0 else 0)
+    val list = rememberLazyListState(start?.first ?: visibleRows.size, start?.second ?: 0)
     val scope = rememberCoroutineScope()
     // Search and unread counts still walk backwards from the newest message.
     val shown = entries.asReversed()
-    var query by rememberSaveable { mutableStateOf("") }
-    val finding = searching && query.isNotBlank()
     // Older pages can add several thousand long entries. Don't scan them on the UI thread.
-    var results by remember(query, searching) { mutableStateOf<List<Int>?>(null) }
+    var results by remember(query, searching) { mutableStateOf<ChatMatches?>(null) }
     LaunchedEffect(entries, query, searching) {
-        if (finding) results = withContext(Dispatchers.Default) { chatMatches(shown, query) }
+        if (finding) {
+            val keys = withContext(Dispatchers.Default) { chatMatches(shown, query).map { shown[it].key } }
+            results = results?.refresh(keys) ?: ChatMatches(keys)
+        }
     }
-    val matches = results.orEmpty()
-    var at by remember(query) { mutableIntStateOf(0) }
-    val current = matches.getOrNull(at.coerceIn(0, maxOf(0, matches.size - 1)))
-    // Keep search indices one-to-one with the transcript, even inside folded tool runs.
-    val visibleRows = remember(rows, finding) { if (finding) entries.map { listOf(it) } else rows }
-    // Older pages append to the newest-first search results. Don't jump back on every page.
+    val current = results?.current
     LaunchedEffect(current, query) {
-        if (current != null && current in entries.indices) list.animateScrollToItem(entries.lastIndex - current)
+        // A long animated jump can land on a different message if a page arrives mid-scroll.
+        if (current != null) entries.indexOfFirst { it.key == current }.takeIf { it >= 0 }?.let { list.scrollToItem(it) }
     }
     val away by remember(list) { derivedStateOf { list.canScrollForward } }
     var seen by rememberSaveable(reading) { mutableStateOf(reading?.seen ?: entries.lastOrNull()?.key) }
     val newest = entries.lastOrNull()?.key
-    LaunchedEffect(away, newest, searching) { if (!away && !searching) seen = newest }
+    val atEnd by remember(list) { derivedStateOf { list.layoutInfo.totalItemsCount > 0 && !list.canScrollForward } }
+    LaunchedEffect(atEnd, newest, searching) { if (atEnd && !searching) seen = newest }
     val unread = remember(entries, seen) { unreadMessages(shown, seen) }
     val firstUnread = remember(entries, seen, unread) {
         if (unread == 0) null else shown.asSequence().takeWhile { it.key != seen }
@@ -337,7 +337,7 @@ internal fun ChatBody(
     DisposableEffect(reading, list) {
         onDispose {
             reading?.seen = latestSeen
-            reading?.anchor = if (list.canScrollForward) list.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String else null
+            reading?.anchor = if (list.canScrollForward) list.firstVisibleKey() else null
             reading?.offset = list.firstVisibleItemScrollOffset
         }
     }
@@ -351,13 +351,13 @@ internal fun ChatBody(
     val selectedPrompt = remember(rows, prompt) { prompts.firstOrNull { rows[it].first().key == prompt } }
     fun jumpPrompt(index: Int) {
         prompt = rows[index].first().key
-        scope.launch { list.animateScrollToItem(index) }
+        if (hasOlder) list.requestScrollToItem(index) else scope.launch { list.animateScrollToItem(index) }
     }
     Column(modifier) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Conversation(visibleRows, feed, list,
-                current?.let { shown.getOrNull(it)?.key } ?: prompt, topPadding, onOpenImage, Modifier.fillMaxSize(),
-                onQuote = onQuote.takeUnless { searching }, query = query, follow = !away && !searching,
+                current ?: prompt, topPadding, onOpenImage, Modifier.fillMaxSize(),
+                onQuote = onQuote.takeUnless { searching }, query = if (finding) query.trim() else "", follow = !away && !searching,
                 firstUnread = firstUnread.takeUnless { searching }, partial = hasOlder || trimmed)
             if (!searching && onSearch != null && onGallery != null) {
                 Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 48.dp)) {
@@ -410,12 +410,12 @@ internal fun ChatBody(
                 hint = "Search this conversation",
                 query = query,
                 onQuery = { query = it },
-                place = if (matches.isEmpty()) null else at.coerceIn(0, matches.size - 1) + 1,
-                total = matches.size,
+                place = if (current == null) null else results?.at?.plus(1),
+                total = results?.keys?.size ?: 0,
                 pending = results == null,
                 partial = trimmed || hasOlder,
-                onOlder = { if (matches.isNotEmpty()) at = (at + 1).coerceAtMost(matches.size - 1) },
-                onNewer = { if (matches.isNotEmpty()) at = (at - 1).coerceAtLeast(0) },
+                onOlder = { results = results?.move(1) },
+                onNewer = { results = results?.move(-1) },
                 onClose = {
                     query = ""
                     onCloseSearch()
@@ -514,6 +514,10 @@ private fun PromptButtons(
     }
 }
 
+// Items in the top padding precede the item to which firstVisibleItemScrollOffset belongs.
+private fun LazyListState.firstVisibleKey() =
+    layoutInfo.visibleItemsInfo.firstOrNull { it.index == firstVisibleItemIndex }?.key as? String
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun Conversation(
@@ -530,8 +534,17 @@ private fun Conversation(
     firstUnread: String?,
     partial: Boolean,
 ) {
-    // Stable item keys keep the reading position on prepend. If the original page didn't
-    // fill the viewport, stay pinned to the bottom when older history fills it up.
+    // LazyColumn only looks up nearby keys. A whole page can move the anchor beyond that
+    // range, or folding activity can remove its key entirely. Remap before the next measure.
+    SideEffect {
+        val key = list.firstVisibleKey()
+        if (!follow && key != null && rows.getOrNull(list.firstVisibleItemIndex)?.first()?.key != key) {
+            rows.readingPosition(key, list.firstVisibleItemScrollOffset)?.let { (index, offset) ->
+                list.requestScrollToItem(index, offset)
+            }
+        }
+    }
+    // If the original page didn't fill the viewport, stay pinned when older history fills it up.
     val oldest = rows.firstOrNull()?.first()?.key
     var previousOldest by remember(list) { mutableStateOf(oldest) }
     LaunchedEffect(oldest) {
@@ -709,9 +722,9 @@ private fun Entry(feed: TranscriptFeed?, entry: ChatEntry, onOpenImage: (ChatIma
                 }
             }
         }
-        is ChatEntry.Thinking -> Expandable(Icons.Rounded.Psychology, "Thinking", null, entry.text, mono = false)
+        is ChatEntry.Thinking -> Expandable(Icons.Rounded.Psychology, "Thinking", null, entry.text, mono = false, highlight = highlight)
         is ChatEntry.Tool -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ToolRow(entry)
+            ToolRow(entry, highlight)
             // What the agent looked at, shown without opening the row.
             entry.result?.images?.takeIf { it.isNotEmpty() }?.let {
                 if (feed != null) ChatImageRow(feed, it, onOpenImage, Modifier.padding(start = TurnInset + 28.dp)) else PicturesNote(it.size, Modifier.padding(start = TurnInset + 28.dp))
@@ -729,7 +742,7 @@ private fun Entry(feed: TranscriptFeed?, entry: ChatEntry, onOpenImage: (ChatIma
 }
 
 @Composable
-private fun ToolRow(tool: ChatEntry.Tool) {
+private fun ToolRow(tool: ChatEntry.Tool, highlight: String) {
     val detail = buildString {
         (tool.input ?: tool.summary.takeIf { it != toolLabel(tool) })?.let { append(it) }
         tool.result?.output?.takeIf { it.isNotBlank() }?.let {
@@ -742,7 +755,8 @@ private fun ToolRow(tool: ChatEntry.Tool) {
         false -> Icons.Rounded.Close
         null -> null
     }
-    Expandable(Icons.Rounded.Build, tool.name, toolLabel(tool), detail, mono = true, mark = mark, failed = tool.result?.ok == false)
+    Expandable(Icons.Rounded.Build, tool.name, if (highlight.isEmpty()) toolLabel(tool) else tool.summary,
+        detail, mono = true, mark = mark, failed = tool.result?.ok == false, highlight = highlight)
 }
 
 /** A one-line row that opens to show more, for tool calls and thinking. */
@@ -755,26 +769,29 @@ private fun Expandable(
     mono: Boolean,
     mark: ImageVector? = null,
     failed: Boolean = false,
+    highlight: String,
 ) {
     val scheme = MaterialTheme.colorScheme
-    var open by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var reveal by remember(highlight, detail) { mutableStateOf(highlight.isNotEmpty() && detail?.contains(highlight, ignoreCase = true) == true) }
+    val open = expanded || reveal
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().activityMarker().heightIn(min = 42.dp)
                 .clip(RoundedCornerShape(10.dp)).background(scheme.surfaceContainer)
-                .clickable(enabled = detail != null) { open = !open }.padding(horizontal = 6.dp),
+                .clickable(enabled = detail != null) { expanded = !open; reveal = false }.padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(icon, null, Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
-            Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
+            Text(highlightMatch(AnnotatedString(title), highlight), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
             Text(
-                summary.orEmpty(),
+                highlightMatch(AnnotatedString(summary.orEmpty()), highlight),
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium,
                 fontFamily = if (mono) FontFamily.Monospace else null,
                 fontStyle = if (mono) null else FontStyle.Italic,
                 color = scheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = if (highlight.isEmpty()) 1 else Int.MAX_VALUE,
                 overflow = TextOverflow.Ellipsis,
             )
             if (mark != null) Icon(mark, if (failed) "Failed" else "Completed", Modifier.size(14.dp), tint = if (failed) scheme.error else scheme.onSurfaceVariant)
@@ -783,7 +800,7 @@ private fun Expandable(
         if (detail != null) ActivityDetails(open) {
             Row(Modifier.fillMaxWidth().padding(start = TurnInset + 6.dp, end = 6.dp, bottom = 10.dp)) {
                 Text(
-                    detail,
+                    highlightMatch(AnnotatedString(detail), highlight),
                     Modifier.weight(1f).heightIn(max = 420.dp)
                         .verticalScroll(rememberScrollState())
                         .then(if (mono) Modifier.horizontalScroll(rememberScrollState()) else Modifier),

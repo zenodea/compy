@@ -16,6 +16,29 @@ class ChatReadingTest {
         assertEquals(null to null, promptNeighbors(emptyList(), 0))
     }
 
+    @Test fun searchSelectionSurvivesOlderPagesAndNewerMatches() {
+        val selected = ChatMatches(listOf("b", "a")).move(1)
+        val live = selected.refresh(listOf("c", "b", "a", "older"))
+        assertEquals("a", live.current)
+        assertEquals(2, live.at)
+        assertEquals("b", live.move(-1).current)
+        assertEquals("older", live.move(1).move(1).current)
+        assertEquals("c", live.refresh(listOf("c")).current)
+        assertEquals(null, live.refresh(emptyList()).move(1).current)
+    }
+
+    @Test fun readingPositionTracksAnEntryAcrossLargePrependsAndFolding() {
+        val steps = listOf(ChatEntry.Thinking("a", "one"), ChatEntry.Thinking("b", "two"))
+        val page = List(500) { ChatEntry.User("$it", "older") }
+        val entries = page + steps + ChatEntry.Assistant("reply", "done")
+        assertEquals(501 to 37, entries.map { listOf(it) }.readingPosition("b", 37))
+        val grouped = groupActivity(entries)
+        assertEquals(500 to 37, grouped.readingPosition("a", 37))
+        assertEquals(500 to 0, grouped.readingPosition("b", 37))
+        assertEquals(501 to 37, grouped.readingPosition("reply", 37))
+        assertEquals(null, grouped.readingPosition("missing", 37))
+    }
+
     @Test fun countOnlyNewMessagesNotHistoryOrActivity() {
         val entries = listOf(ChatEntry.Assistant("4", "done"), ChatEntry.Thinking("3", "wait"),
             ChatEntry.User("2", "go"), ChatEntry.Assistant("1", "old"), ChatEntry.User("0", "older"))
