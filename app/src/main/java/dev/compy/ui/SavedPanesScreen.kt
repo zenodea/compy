@@ -45,7 +45,6 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -75,6 +74,7 @@ import dev.compy.rex.agent.decodeChat
 import dev.compy.term.GhosttyTerminal
 import dev.compy.term.TerminalView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -213,7 +213,7 @@ private fun SavedList(app: AppState, all: List<SavedPane>, onOpen: (String) -> U
                         EmptyState(
                             Icons.Rounded.BookmarkBorder,
                             "Nothing saved yet",
-                            "Save a pane to read it here without a connection: tap the bookmark at the top of a pane, or choose \"Save this pane to read offline\" in commands.",
+                            "Tap the bookmark at the top of a pane or choose \"Keep this pane offline\" in commands to read it here without a connection.",
                         )
                     }
                 }
@@ -252,22 +252,25 @@ private sealed interface SavedContent {
 @Composable
 private fun SavedViewer(app: AppState, pane: SavedPane, onBack: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    var content by remember(pane.id) { mutableStateOf<SavedContent>(SavedContent.Loading) }
-    var searching by remember(pane.id) { mutableStateOf(false) }
-    LaunchedEffect(pane.id) {
-        content = withContext(Dispatchers.IO) {
-            val bytes = app.saved.read(pane.id) ?: return@withContext SavedContent.Unreadable
-            if (pane.kind == SavedPane.CHAT) {
-                decodeChat(bytes)?.let { SavedContent.Chat(it) } ?: SavedContent.Unreadable
-            } else {
-                GhosttyTerminal.fromSnapshot(bytes, bytes.size)?.let { SavedContent.Terminal(SavedTerminal(it)) } ?: SavedContent.Unreadable
+    var content by remember(pane.fileId) { mutableStateOf<SavedContent>(SavedContent.Loading) }
+    var searching by remember(pane.fileId) { mutableStateOf(false) }
+    LaunchedEffect(pane.fileId) {
+        // Own the native handle even if the viewer closes before IO returns to the UI.
+        var terminal: GhosttyTerminal? = null
+        try {
+            content = withContext(Dispatchers.IO) {
+                val bytes = app.saved.read(pane.id, pane.fileId) ?: return@withContext SavedContent.Unreadable
+                if (pane.kind == SavedPane.CHAT) {
+                    decodeChat(bytes)?.let { SavedContent.Chat(it) } ?: SavedContent.Unreadable
+                } else {
+                    terminal = GhosttyTerminal.fromSnapshot(bytes, bytes.size)
+                    terminal?.let { SavedContent.Terminal(SavedTerminal(it)) } ?: SavedContent.Unreadable
+                }
             }
+            if (terminal != null) awaitCancellation()
+        } finally {
+            terminal?.close()
         }
-    }
-    // The terminal is the engine's own memory, which is given back when the pane is closed.
-    DisposableEffect(content) {
-        val shown = content
-        onDispose { if (shown is SavedContent.Terminal) shown.terminal.close() }
     }
     PredictiveBackSurface(onBack = onBack, enabled = !searching) {
         Column(Modifier.fillMaxSize().background(scheme.background).statusBarsPadding().navigationBarsPadding()) {

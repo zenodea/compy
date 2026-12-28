@@ -16,6 +16,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 
 /** A pane kept on the phone to read without a connection. */
 @Serializable
@@ -79,14 +80,21 @@ class SavedPaneStore(
     @Synchronized
     fun load() {
         val listed = try {
-            if (index.exists()) json.decodeFromString(serializer, index.readText()) else emptyList()
+            // One damaged record must not make every other file look orphaned.
+            if (index.exists()) json.decodeFromString(JsonArray.serializer(), index.readText()).mapNotNull {
+                try {
+                    json.decodeFromJsonElement(SavedPane.serializer(), it)
+                } catch (_: SerializationException) {
+                    null
+                }
+            } else emptyList()
         } catch (_: IOException) {
             return // A transient read failure isn't an empty index.
         } catch (_: SerializationException) {
             emptyList()
         }
         val present = listed.filter { KEY.matches(it.fileId) && file(it).isFile }
-        val panes = kept(present.sortedByDescending { it.savedAt })
+        val panes = kept(present.sortedByDescending { it.savedAt }.distinctBy { it.id })
         _list.value = panes
         loaded = true
         if (panes != listed && !writeIndex(panes)) return
@@ -173,9 +181,10 @@ class SavedPaneStore(
 
     /** What was saved, or null when it is gone or can't be read. */
     @Synchronized
-    fun read(id: String): ByteArray? {
+    fun read(id: String, expectedFile: String? = null): ByteArray? {
         if (!ready()) return null
         val pane = _list.value.firstOrNull { it.id == id } ?: return null
+        if (expectedFile != null && pane.fileId != expectedFile) return null
         return runCatching {
             file(pane).inputStream().use { input -> GZIPInputStream(input).use { it.readBytes() } }
         }.getOrNull()

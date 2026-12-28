@@ -2,6 +2,7 @@ package dev.compy.ui.workspace
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -19,6 +20,7 @@ import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -37,6 +39,10 @@ internal fun offlineKey(vararg parts: String): String {
 }
 
 private fun TranscriptFeed.Conversation.key() = offlineKey(agent, id)
+
+// A bounded read can leave pages at either end. Retry before replacing the last good copy.
+internal fun TranscriptFeed.State.canRefreshOffline(previous: TranscriptFeed.State?) =
+    this !== previous && entries.isNotEmpty() && !hasOlder && !pendingTail
 
 /** The saved index, rather than transient button state, owns the switch across restarts. */
 internal class KeepOffline(private val controller: WorkspaceController) {
@@ -99,9 +105,11 @@ internal class KeepOffline(private val controller: WorkspaceController) {
     @Composable
     fun Refresh(block: String, stream: TerminalSession, agent: Boolean, showingChat: Boolean) {
         val saved = active(block) ?: return
-        val foreground by app.foreground.collectAsStateWithLifecycle()
+        // Keep observing the stop event itself so an in-flight backfill is cancelled too.
+        val foreground by app.foreground.collectAsState()
+        val locked by app.locked.collectAsState()
         val online by connection.state.collectAsStateWithLifecycle()
-        if (!foreground || online != ConnectionState.Connected) return
+        if (!foreground || locked || online != ConnectionState.Connected) return
         val feed = if (saved.kind == SavedPane.CHAT) controller.feed(block) else null
         val conversation = feed?.state?.collectAsStateWithLifecycle()?.value?.conversation
         val differentChat = conversation != null && remember(conversation) { conversation.key() } != saved.conversation
@@ -122,15 +130,13 @@ internal class KeepOffline(private val controller: WorkspaceController) {
                     val chat = if (feed == null) null else {
                         // Chat mode already polls. In terminal mode only read when the pane changes.
                         if (!showingChat && revision == lastRevision) continue
-                        val current = feed.state.value
-                        if (showingChat && (current === lastChat || current.hasOlder)) continue
-                        val state = if (showingChat) current else feed.readAll()
+                        val state = if (showingChat) feed.state.value else feed.readAll()
                         if (state.status != TranscriptFeed.Status.Live || state.conversation == null) continue
                         if (state.conversation.key() != expected.conversation) {
                             withContext(Dispatchers.IO) { app.saved.disable(expected.id, expected.fileId) }
                             break
                         }
-                        if (state === lastChat || state.entries.isEmpty()) continue
+                        if (!state.canRefreshOffline(lastChat)) continue
                         state
                     }
                     if (store(block, chat, expected) == null) continue
@@ -164,6 +170,8 @@ internal class KeepOffline(private val controller: WorkspaceController) {
                 app.saved.save(title, where, if (chat == null) SavedPane.TERMINAL else SavedPane.CHAT,
                     bytes, partial, source(block), conversation)
             } else {
+                ensureActive()
+                if (app.locked.value || !app.foreground.value || connection.state.value != ConnectionState.Connected) return@withContext null
                 val result = app.saved.refresh(expected, title, where, bytes, conversation, partial)
                 if (result == null && app.saved.disable(expected.id, expected.fileId)) {
                     app.notice("Offline updates stopped. The last copy is still saved.")

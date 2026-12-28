@@ -61,6 +61,8 @@ class SavedPaneStoreTest {
         val first = s.save("chat", "", SavedPane.CHAT, byteArrayOf(2), source = "pane", conversation = "a")!!
         val next = s.refresh(first, "new", "here", byteArrayOf(3), "a", partialChat = true)!!
         assertEquals(first.id, next.id)
+        assertNull(s.read(first.id, first.fileId))
+        assertArrayEquals(byteArrayOf(3), s.read(next.id, next.fileId))
         assertTrue(next.updating)
         assertTrue(next.partialChat)
         assertNull(s.refresh(first, "late", "", byteArrayOf(4), "a"))
@@ -228,6 +230,20 @@ class SavedPaneStoreTest {
         again.load()
         assertEquals(listOf(pane), again.list.value)
         assertArrayEquals(byteArrayOf(1), again.read(pane.id))
+    }
+
+    @Test
+    fun damagedOrDuplicateRecordsDoNotDiscardOtherSavedPanes() {
+        val s = store()
+        val a = s.save("a", "", SavedPane.CHAT, byteArrayOf(1))!!
+        val b = s.save("b", "", SavedPane.TERMINAL, byteArrayOf(2))!!
+        val index = File(dir, "index.json")
+        val rows = Json.parseToJsonElement(index.readText()).jsonArray
+        index.writeText("""[${rows[0]},null,{"id":"broken"},${rows[1]},${rows[0]}]""")
+        val again = store().also { it.load() }
+        assertEquals(listOf(b, a), again.list.value)
+        assertArrayEquals(byteArrayOf(1), again.read(a.id))
+        assertArrayEquals(byteArrayOf(2), again.read(b.id))
     }
 
     @Test
