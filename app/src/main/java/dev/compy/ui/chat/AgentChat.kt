@@ -356,7 +356,7 @@ internal fun ChatBody(
             Conversation(visibleRows, feed, hasOlder && !finding, list,
                 current?.let { shown.getOrNull(it)?.key } ?: prompt, topPadding, onOpenImage, Modifier.fillMaxSize(),
                 onQuote = onQuote.takeUnless { searching }, query = query, follow = !away && !searching,
-                firstUnread = firstUnread.takeUnless { searching })
+                firstUnread = firstUnread.takeUnless { searching }, partial = hasOlder || trimmed)
             if (loadingOlder) CircularProgressIndicator(Modifier.align(Alignment.TopCenter).padding(top = 10.dp).size(20.dp), strokeWidth = 2.dp)
             if (!searching && onSearch != null && onGallery != null) {
                 Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 48.dp)) {
@@ -550,6 +550,7 @@ private fun Conversation(
     query: String,
     follow: Boolean,
     firstUnread: String?,
+    partial: Boolean,
 ) {
     // Read further back as the first few messages come into view.
     LaunchedEffect(list, hasOlder, feed) {
@@ -594,7 +595,7 @@ private fun Conversation(
         return
     }
     val scheme = MaterialTheme.colorScheme
-    val parts = remember(rows) { turnParts(rows) }
+    val parts = remember(rows, partial) { turnParts(rows, partial) }
     val selection = rememberSelectionState()
     SelectionContainer(selection, modifier.appendTextContextMenuComponents {
         if (onQuote != null) item(key = "quote", label = "Quote and reply") {
@@ -634,7 +635,7 @@ private fun Conversation(
                         placementSpec = null,
                         // Regrouping replaces rows in place. Don't draw retired rails over the new ones.
                         fadeOutSpec = null,
-                    ).turnLine(part, anchors).then(
+                    ).turnLine(part, anchors, if (index == 0 && partial) topPadding else 0.dp).then(
                         if (found) Modifier.background(scheme.primary.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
                         else Modifier,
                     ),
@@ -643,8 +644,13 @@ private fun Conversation(
                         Text("New messages", Modifier.fillMaxWidth().onSizeChanged { anchors.labelHeight.intValue = it.height }.padding(vertical = 6.dp),
                             style = MaterialTheme.typography.labelMedium, color = scheme.primary, textAlign = TextAlign.Center)
                     }
-                    if (group.size > 1) ActivityGroup(group) { Entry(feed, it, onOpenImage) }
-                    else Entry(feed, entry, onOpenImage, onQuote, if (found) query else "", part, anchors)
+                    when {
+                        part == TurnPart.Compaction && !found -> Spacer(
+                            Modifier.fillMaxWidth().height(18.dp).semantics { contentDescription = ChatEntry.Notice.COMPACTED },
+                        )
+                        group.size > 1 -> ActivityGroup(group) { Entry(feed, it, onOpenImage) }
+                        else -> Entry(feed, entry, onOpenImage, onQuote, if (found) query else "", part, anchors)
+                    }
                 }
             }
             item { Spacer(Modifier.height(1.dp)) }

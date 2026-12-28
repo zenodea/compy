@@ -51,7 +51,32 @@ class ActivityRowsTest {
     }
 
     @Test
-    fun noLineCrossesAnUnrelatedMessageOrStartsInPartialHistory() {
+    fun compactionKeepsTheSameTurnAcrossTwoSeparateToolGroups() {
+        val compact = ChatEntry.Notice("c", "Conversation compacted")
+        val entries = listOf(ChatEntry.User("u", "check"), tool("a"), tool("b"), compact,
+            tool("d"), tool("e"), ChatEntry.Assistant("f", "done"), ChatEntry.User("g", "next"))
+        assertEquals(listOf(TurnPart.Start, TurnPart.Through, TurnPart.Compaction, TurnPart.Through,
+            TurnPart.Reply, TurnPart.None), turnParts(groupActivity(entries)))
+        assertEquals(listOf(TurnPart.None, TurnPart.None), turnParts(groupActivity(listOf(compact, tool("d")))))
+    }
+
+    @Test
+    fun partialTurnKeepsTheSameLineAsItsPromptLoads() {
+        val user = ChatEntry.User("u", "check")
+        val visible = listOf(tool("a"), ChatEntry.Assistant("b", "checking"),
+            ChatEntry.Notice("c", ChatEntry.Notice.COMPACTED), tool("d"), ChatEntry.Assistant("e", "done"))
+        val partial = turnParts(groupActivity(visible), partial = true)
+        assertEquals(listOf(TurnPart.Through, TurnPart.Through, TurnPart.Compaction,
+            TurnPart.Through, TurnPart.Reply), partial)
+        assertEquals(listOf(TurnPart.Start) + partial, turnParts(groupActivity(listOf(user) + visible)))
+        assertEquals(listOf(TurnPart.Reply, TurnPart.None),
+            turnParts(groupActivity(listOf(visible.last(), user)), partial = true))
+        assertEquals(listOf(TurnPart.None, TurnPart.None),
+            turnParts(groupActivity(listOf(ChatEntry.Notice("n", "Interrupted"), tool("z"))), partial = true))
+    }
+
+    @Test
+    fun noLineCrossesAnUnrelatedMessageOrStartsBeforeTheFirstPromptOfCompleteHistory() {
         val turns = listOf(tool("a"), ChatEntry.Assistant("b", "partial"), ChatEntry.User("c", "first"),
             ChatEntry.User("d", "second"), ChatEntry.Notice("e", "Compacted"), ChatEntry.Assistant("f", "new"))
         assertTrue(turnParts(groupActivity(turns)).all { it == TurnPart.None })

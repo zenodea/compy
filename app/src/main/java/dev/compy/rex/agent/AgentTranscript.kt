@@ -46,7 +46,9 @@ sealed interface ChatEntry {
 
     /** Something about the session itself, such as "Conversation compacted". */
     @Serializable @SerialName("notice")
-    data class Notice(override val key: String, val text: String) : ChatEntry
+    data class Notice(override val key: String, val text: String) : ChatEntry {
+        companion object { const val COMPACTED = "Conversation compacted" }
+    }
 }
 
 @Serializable
@@ -164,7 +166,7 @@ class ClaudeTranscriptParser : TranscriptParser {
         if (type == "compy-omitted") return listOf(ChatEntry.Notice(key, "A message too large to show was left out"))
         if ((record["isSidechain"] as? JsonPrimitive)?.booleanOrNull == true) return emptyList()
         if (type == "system") {
-            return if (record["subtype"].str() == "compact_boundary") listOf(ChatEntry.Notice(key, "Conversation compacted")) else emptyList()
+            return if (record["subtype"].str() == "compact_boundary") listOf(ChatEntry.Notice(key, ChatEntry.Notice.COMPACTED)) else emptyList()
         }
         // A message sent while it worked that it took in mid-turn: recorded only as an attachment.
         if (type == "attachment") {
@@ -376,7 +378,7 @@ class CodexTranscriptParser : TranscriptParser {
             } else {
                 emptyList()
             }
-            "ContextCompaction" -> listOf(ChatEntry.Notice(key, "Conversation compacted"))
+            "ContextCompaction" -> listOf(ChatEntry.Notice(key, ChatEntry.Notice.COMPACTED))
             else -> emptyList()
         }
     }
@@ -422,7 +424,7 @@ class PiTranscriptParser(private val rip: Boolean = false) : TranscriptParser {
         val record = runCatching { lenient.parseToJsonElement(line) }.getOrNull().obj() ?: return emptyList()
         return when (record["type"].str()) {
             "compy-omitted" -> listOf(ChatEntry.Notice(key, OMITTED))
-            "compaction" -> listOf(ChatEntry.Notice(key, "Conversation compacted"))
+            "compaction" -> listOf(ChatEntry.Notice(key, ChatEntry.Notice.COMPACTED))
             // What an extension put into the conversation for the person to see.
             "custom_message" -> if (rip && record["customType"].str() == "chat" && record["details"].obj()?.get("from").str() != "you") {
                 // Rip inserts team updates between tool calls. Keep the user's own project chat.
