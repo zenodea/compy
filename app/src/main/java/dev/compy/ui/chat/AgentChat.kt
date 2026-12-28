@@ -42,6 +42,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -83,15 +84,13 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -106,6 +105,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
@@ -116,6 +118,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -832,28 +835,36 @@ private fun Composer(controller: WorkspaceController, blockId: String, feed: Tra
     val target = InsertTarget(blockId, conversation)
     val tray = remember(inserter, target) { inserter?.tray(target) }
     val attached = tray?.items?.isNotEmpty() == true
-    Column(Modifier.fillMaxWidth()) {
+    val canSend = (text.text.isNotBlank() || attached) && !sending
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(29.dp)
+    val fieldColor = scheme.primary.copy(alpha = 0.06f).compositeOver(scheme.surfaceContainerLow)
+    val inputStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp, color = scheme.onSurface)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         val reply = drafts.reply(serverId, blockId, conversation)
         reply?.let {
-            ReplyPreview(it, Modifier.padding(horizontal = 8.dp)) { drafts.setReply(serverId, blockId, null, conversation) }
+            ReplyPreview(it, Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp)) { drafts.setReply(serverId, blockId, null, conversation) }
         }
         val prefix = if (reply == null && text.text.startsWith('/')) text.text.toString() else ""
         val commands = remember(entries, prefix) { recentCommands(entries, prefix) }
         if (commands.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
             for (name in commands) TextButton(onClick = { text.setTextAndPlaceCursorAtEnd("$name ") }) { Text(name) }
         }
-        tray?.let { AttachmentRow(it, inserter, Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp)) }
+        tray?.let { AttachmentRow(it, inserter, Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp)) }
         Row(
-            Modifier.fillMaxWidth().padding(8.dp),
+            Modifier.fillMaxWidth()
+                .background(fieldColor, shape)
+                .border(1.dp, if (focused) scheme.primary else scheme.outlineVariant, shape)
+                .padding(4.dp),
             verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            AttachButton(inserter, target, Modifier.padding(bottom = 8.dp), enabled = !sending)
-            TextField(
+            AttachButton(inserter, target, enabled = !sending)
+            BasicTextField(
                 state = text,
                 modifier = Modifier
                     .focusRequester(focus)
                     .onFocusChanged {
+                        focused = it.isFocused
                         if (it.isFocused) controller.chatInput = blockId
                         else if (controller.chatInput == blockId) controller.chatInput = null
                     }
@@ -869,17 +880,24 @@ private fun Composer(controller: WorkspaceController, blockId: String, feed: Tra
                             rest
                         }
                     },
-                placeholder = { Text(if (attached) "Add a message" else "Message the agent") },
+                textStyle = inputStyle,
+                cursorBrush = SolidColor(scheme.primary),
                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
-                shape = RoundedCornerShape(20.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                    unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                    focusedContainerColor = scheme.surfaceContainerHigh,
-                    unfocusedContainerColor = scheme.surfaceContainerHigh,
-                ),
+                decorator = { inner ->
+                    Box(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 9.dp, vertical = 11.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (text.text.isEmpty()) Text(
+                            if (attached) "Add a message" else "Message the agent",
+                            style = inputStyle, color = scheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        inner()
+                    }
+                },
             )
-            FilledIconButton(
+            IconButton(
                 onClick = {
                     // Searching, locking or leaving the pane must not cancel a paste halfway through.
                     controller.app.scope.launch(Dispatchers.Main.immediate) {
@@ -889,13 +907,24 @@ private fun Composer(controller: WorkspaceController, blockId: String, feed: Tra
                         if (sent) feed.nudge()
                     }
                 },
-                enabled = (text.text.isNotBlank() || attached) && !sending,
-                modifier = Modifier.padding(bottom = 8.dp),
+                enabled = canSend,
+                modifier = Modifier.size(48.dp),
             ) {
-                if (sending) {
-                    CircularProgressIndicator(Modifier.size(20.dp).semantics { contentDescription = "Sending" }, strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.AutoMirrored.Rounded.Send, "Send")
+                Box(
+                    Modifier.size(44.dp).background(if (canSend) scheme.primary else scheme.surfaceContainerHighest, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (sending) {
+                        CircularProgressIndicator(Modifier.size(20.dp).semantics { contentDescription = "Sending" }, strokeWidth = 2.dp)
+                    } else {
+                        // A host's accent may be too bright for its default white foreground.
+                        val tint = when {
+                            !canSend -> scheme.onSurfaceVariant.copy(alpha = 0.8f)
+                            scheme.primary.luminance() > 0.18f -> Color.Black
+                            else -> Color.White
+                        }
+                        Icon(Icons.AutoMirrored.Rounded.Send, "Send", Modifier.padding(start = 3.dp).size(22.dp), tint = tint)
+                    }
                 }
             }
         }

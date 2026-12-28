@@ -8,16 +8,15 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,12 +26,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +42,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -322,16 +322,17 @@ fun AttachmentRow(tray: AttachmentTray, inserter: Inserter?, modifier: Modifier 
     val suggestion = inserter?.let { rememberRecentScreenshot(it) }
     val shot = suggestion.takeIf { s -> s != null && tray.items.none { it.uri == s.uri } }
     if (tray.items.isEmpty() && shot == null) return
-    Row(
-        modifier
-            .fillMaxWidth()
-            .animateContentSize(motion())
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+    val single = tray.items.size == 1 && shot == null
+    LazyRow(
+        modifier.fillMaxWidth().animateContentSize(motion()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        tray.items.forEach { item -> key(item.key) { AttachmentThumb(item, enabled = !tray.delivering) { tray.remove(item) } } }
-        if (shot != null && inserter != null) {
+        items(tray.items, key = { it.key }) { item ->
+            // Leave the next chip in view so it's clear there's more to scroll to.
+            AttachmentChip(item, !tray.delivering, Modifier.fillParentMaxWidth(if (single) 1f else 0.84f)) { tray.remove(item) }
+        }
+        if (shot != null && inserter != null) item {
             SuggestedShot(shot, onAdd = {
                 inserter.forgetSuggestion(shot.uri)
                 tray.add(listOf(shot.uri))
@@ -341,63 +342,43 @@ fun AttachmentRow(tray: AttachmentTray, inserter: Inserter?, modifier: Modifier 
 }
 
 @Composable
-private fun AttachmentThumb(item: Attachment, enabled: Boolean, onRemove: () -> Unit) {
+private fun AttachmentChip(item: Attachment, enabled: Boolean, modifier: Modifier, onRemove: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val state = item.state
     val failed = state as? Attachment.State.Failed
-    Box(Modifier.size(64.dp)) {
-        Box(
-            Modifier
-                .padding(top = 6.dp, end = 6.dp)
-                .size(58.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(scheme.surfaceContainerHighest)
-                .semantics { contentDescription = item.name },
-            contentAlignment = Alignment.Center,
-        ) {
-            val picture = item.thumbnail
-            if (picture != null) {
-                Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(4.dp)) {
-                    Icon(Icons.AutoMirrored.Rounded.InsertDriveFile, null, Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
-                    Text(item.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = scheme.onSurfaceVariant)
-                }
-            }
-            when {
-                failed != null -> Box(Modifier.fillMaxSize().background(scheme.errorContainer.copy(alpha = 0.85f)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.ErrorOutline, failed.message, Modifier.size(22.dp), tint = scheme.onErrorContainer)
-                }
-                state == Attachment.State.Sending -> Box(Modifier.fillMaxSize().background(scheme.scrim.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
-                    val total = item.total
-                    if (total > 0) {
-                        CircularProgressIndicator(
-                            progress = { (item.sent.toFloat() / total).coerceIn(0f, 1f) },
-                            modifier = Modifier.size(26.dp),
-                            color = scheme.inverseOnSurface,
-                            trackColor = scheme.inverseOnSurface.copy(alpha = 0.3f),
-                            strokeWidth = 3.dp,
-                        )
-                    } else {
-                        CircularProgressIndicator(Modifier.size(26.dp), color = scheme.inverseOnSurface, strokeWidth = 3.dp)
-                    }
-                }
-            }
+    val name = item.name.ifBlank { "Attachment" }
+    val background = if (failed != null) scheme.errorContainer else
+        scheme.primary.copy(alpha = 0.12f).compositeOver(scheme.surfaceContainer)
+    val foreground = if (failed != null) scheme.onErrorContainer else scheme.onSurface
+    Row(
+        modifier.background(background, RoundedCornerShape(16.dp)).padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val picture = item.thumbnail
+        when {
+            failed != null -> Icon(Icons.Rounded.ErrorOutline, failed.message, Modifier.size(22.dp), tint = foreground)
+            picture != null -> Image(picture, null, Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
+            else -> Icon(Icons.AutoMirrored.Rounded.InsertDriveFile, null, Modifier.size(20.dp), tint = scheme.onPrimaryContainer)
         }
-        if (enabled) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(scheme.inverseSurface)
-                    .border(1.5.dp, scheme.surface, CircleShape)
-                    .clickable(onClick = onRemove)
-                    .semantics { contentDescription = "Remove ${item.name}" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Close, null, Modifier.size(14.dp), tint = scheme.inverseOnSurface)
+        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, color = foreground)
+        val total = item.total
+        if (state == Attachment.State.Sending) {
+            val ring = Modifier.size(18.dp).semantics { contentDescription = "Uploading $name" }
+            if (total > 0) {
+                CircularProgressIndicator(
+                    progress = { (item.sent.toFloat() / total).coerceIn(0f, 1f) },
+                    modifier = ring, strokeWidth = 2.dp,
+                )
+            } else {
+                CircularProgressIndicator(ring, strokeWidth = 2.dp)
             }
+        } else if (failed == null) {
+            Text(byteSize(total), style = MaterialTheme.typography.bodySmall, maxLines = 1, color = scheme.onSurfaceVariant)
+        }
+        IconButton(onClick = onRemove, enabled = enabled) {
+            Icon(Icons.Rounded.Close, "Remove $name", Modifier.size(18.dp), tint = foreground)
         }
     }
 }

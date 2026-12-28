@@ -15,6 +15,7 @@ import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -27,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -284,11 +286,14 @@ fun AttachMenu(expanded: Boolean, onDismiss: () -> Unit, inserter: Inserter?, ta
 @Composable
 fun AttachButton(inserter: Inserter?, target: InsertTarget?, modifier: Modifier = Modifier, enabled: Boolean = true) {
     var open by remember { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    val available = enabled && inserter != null && target != null
     androidx.compose.foundation.layout.Box(modifier) {
         RoundButton(
-            Icons.Rounded.AttachFile, "Add a photo or file", size = 40.dp, filled = false,
-            tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-        ) { if (enabled && inserter != null && target != null) open = true }
+            Icons.Rounded.AttachFile, "Add a photo or file", size = 44.dp, iconRotation = 38f,
+            containerColor = scheme.primary.copy(alpha = 0.14f).compositeOver(scheme.surfaceContainerHigh),
+            tint = if (available) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+        ) { if (available) open = true }
         AttachMenu(open, { open = false }, inserter, target)
     }
 }
