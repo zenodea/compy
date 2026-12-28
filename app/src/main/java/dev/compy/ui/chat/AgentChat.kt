@@ -632,7 +632,8 @@ private fun Conversation(
                     Modifier.animateItem(
                         fadeInSpec = Motion.enter(Motion.SHORT),
                         placementSpec = null,
-                        fadeOutSpec = Motion.exit(),
+                        // Regrouping replaces rows in place. Don't draw retired rails over the new ones.
+                        fadeOutSpec = null,
                     ).turnLine(part, anchors).then(
                         if (found) Modifier.background(scheme.primary.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
                         else Modifier,
