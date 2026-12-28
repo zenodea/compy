@@ -1,0 +1,1 @@
+Chat now shows recent messages first and loads older history automatically without moving your reading position. Turn lines appear only when there’s something to connect and stop at the last tool dot, even with output expanded. Tap Update in chat on each host to install helper v6 and fix loading conversations with large images.
