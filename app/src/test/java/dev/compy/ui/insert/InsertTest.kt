@@ -31,6 +31,16 @@ class InsertTest {
     }
 
     @Test
+    fun restoredPickStaysWithItsOriginalServerSessionAndConversation() {
+        val target = InsertTarget("block", Conversation("rip", "chat\n1"))
+        val pick = InsertPickers.Pending("host", "session", target)
+        assertEquals(pick, InsertPickers.Pending.decode(pick.encode()))
+        assertNull(InsertPickers.Pending.decode("\nsession\n${target.encode()}"))
+        assertNull(InsertPickers.Pending.decode("host\n \n${target.encode()}"))
+        assertNull(InsertPickers.Pending.decode("host\nsession\nm:block"))
+    }
+
+    @Test
     fun shrinksOnlyPhotosLargerThanTheLimit() {
         assertNull(PhotoShrink.targetSize(2000, 1500))
         assertNull(PhotoShrink.targetSize(800, 600))

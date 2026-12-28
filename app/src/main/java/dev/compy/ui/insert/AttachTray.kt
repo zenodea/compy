@@ -122,7 +122,7 @@ class AttachmentTray internal constructor(
 ) {
     val items = mutableStateListOf<Attachment>()
 
-    /** True while the message's files are being finished, when the tray can't change. */
+    /** True while finishing a message's files, when they can't be removed. */
     var delivering by mutableStateOf(false)
         private set
 
@@ -130,10 +130,7 @@ class AttachmentTray internal constructor(
     private val sideLock = Mutex()
 
     fun add(uris: List<Uri>, temps: Map<Uri, File> = emptyMap()) {
-        if (delivering) {
-            temps.values.forEach { it.delete() }
-            return
-        }
+        // Delivery walks a snapshot. A picker or keyboard copy finishing now belongs to the next draft.
         uris.forEach { uri ->
             val item = Attachment(uri, temps[uri])
             items += item
@@ -167,7 +164,8 @@ class AttachmentTray internal constructor(
             runCatching { file.discard() }
             throw e
         } catch (e: Exception) {
-            // Sent whole with the message instead, through the main connection.
+            // Opening the side connection or getting a ticket can fail before the stream owns the copy.
+            runCatching { file.discard() }
             item.sent = 0
             item.state = Attachment.State.Later
         }

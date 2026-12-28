@@ -28,13 +28,13 @@ object InsertPickers {
     enum class Pick { Photos, Files, Camera }
 
     /** Where an open picker's answer goes: a pane of a session on a server. */
-    private data class Pending(val serverId: String, val sessionId: String, val target: InsertTarget) {
+    internal data class Pending(val serverId: String, val sessionId: String, val target: InsertTarget) {
         fun encode() = listOf(serverId, sessionId, target.encode()).joinToString("\n")
 
         companion object {
             fun decode(text: String?): Pending? {
                 val parts = text?.split('\n') ?: return null
-                if (parts.size != 3) return null
+                if (parts.size != 3 || parts.any { it.isBlank() }) return null
                 return Pending(parts[0], parts[1], InsertTarget.decode(parts[2]) ?: return null)
             }
         }
@@ -50,10 +50,9 @@ object InsertPickers {
     /** Called from the activity's onCreate, after its saved state is back. */
     fun register(activity: ComponentActivity, app: AppState) {
         val context = activity.applicationContext
-        activity.savedStateRegistry.consumeRestoredStateForKey(STATE_KEY)?.let { saved ->
-            pending = Pending.decode(saved.getString("pending"))
-            photoPath = saved.getString("photo")
-        }
+        val saved = activity.savedStateRegistry.consumeRestoredStateForKey(STATE_KEY)
+        pending = Pending.decode(saved?.getString("pending"))
+        photoPath = saved?.getString("photo")
         // Each activity has its own registry, so this is the first time for this one.
         runCatching {
             activity.savedStateRegistry.registerSavedStateProvider(STATE_KEY) {
@@ -108,6 +107,8 @@ object InsertPickers {
      * the person when it couldn't be opened.
      */
     fun launch(activity: ComponentActivity?, pick: Pick, serverId: String, sessionId: String, target: InsertTarget): String? {
+        // Activity results have no destination of their own. Never redirect an earlier result.
+        if (pending != null) return "Finish choosing the previous attachment first"
         pending = Pending(serverId, sessionId, target)
         val opened = runCatching {
             when (pick) {
@@ -140,7 +141,7 @@ object InsertPickers {
             return "Couldn't make room for a photo"
         }
         photoPath = file.path
-        return runCatching { camera?.launch(uri) }.fold(
+        return runCatching { checkNotNull(camera).launch(uri) }.fold(
             onSuccess = { null },
             onFailure = {
                 file.delete()
