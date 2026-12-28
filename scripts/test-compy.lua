@@ -31,7 +31,7 @@ end
 
 local function read(expected, action)
   local r = actions[action or "compy_transcript"](ctx, { offset = 0, index = 1 })
-  assert(r.version == 5 and r.block_id == ctx.block_id and r.agent == fg.name)
+  assert(r.version == 6 and r.block_id == ctx.block_id and r.agent == fg.name)
   if expected then
     assert(r.available and r.session == expected, "expected " .. expected .. ", got " .. tostring(r.session))
   else
@@ -61,6 +61,23 @@ lsof = fd(a) .. fd("/home/.rip/subagent-sessions/project/--work--/worker.jsonl")
 assert(read(a .. "#").lines[1]:find("compy_blob"))
 assert(read(a .. "#", "compy_images").images[1].bytes == #image)
 assert(read(a .. "#", "compy_image").data == image)
+
+-- A page containing a multi-megabyte photo must still load. Ignore invalid data,
+-- count non-image blobs, and keep the gallery's index and offset usable for reads.
+local big = string.rep('aB9/', 600000)
+local prefix = 'older\n'
+local previous = files[a]
+files[a] = prefix .. '[{"data":"' .. image .. '!"},{"data":"' .. image .. '"},{"type":"image","data":"' .. big .. '"}]\n'
+local lines = actions.compy_transcript(ctx, {before = #files[a]}).lines
+local line = lines[#lines]
+assert(line:find('"data":"' .. image .. '!"', 1, true) and line:find('"index":2,"bytes":2400000', 1, true))
+local photo = read(a .. '#', 'compy_images').images[1]
+assert(photo.index == 2 and photo.offset == #prefix and photo.bytes == #big)
+local tail = actions.compy_image(ctx, {offset = photo.offset, index = photo.index, from = #big - 99})
+assert(tail.done and tail.data == big:sub(-99))
+files[a] = '{"base64":"' .. big .. '","encrypted_content":"' .. big .. '-_","url":"data:image/png;base64,' .. big .. '"}\n'
+assert(read(a .. '#').lines[1] == '{"base64":"","encrypted_content":"","url":"compy-image"}')
+files[a] = previous
 lsof = fd(b)
 assert(read(b .. "#").lines[1] == "other")
 lsof = fd(a) .. fd(b)

@@ -12,13 +12,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.layout.HorizontalAlignmentLine
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.compy.rex.agent.ChatEntry
 
-internal enum class TurnPart { None, Start, Through, Compaction, Gap, Stop, Steer, SteerEnd, Reply, ActivityEnd }
+internal enum class TurnPart { None, Start, Through, Compaction, CompactionEnd, Gap, GapEnd, Stop, Steer, SteerEnd, Reply, ActivityEnd }
 
 private fun ChatEntry.Notice.marker() = when (text) {
     ChatEntry.Notice.COMPACTED -> TurnPart.Compaction
@@ -28,7 +30,7 @@ private fun ChatEntry.Notice.marker() = when (text) {
 }
 
 /** Decide each join once: the outgoing line is exactly the next row's incoming line. */
-internal fun turnParts(rows: List<List<ChatEntry>>, partial: Boolean = false, working: Boolean = false): List<TurnPart> {
+internal fun turnParts(rows: List<List<ChatEntry>>, partial: Boolean = false): List<TurnPart> {
     val first = rows.firstOrNull()?.first()
     var incoming = partial && (first !is ChatEntry.User || first.steering)
     return rows.mapIndexed { i, row ->
@@ -38,7 +40,7 @@ internal fun turnParts(rows: List<List<ChatEntry>>, partial: Boolean = false, wo
         // A failed tool is still activity. Only an explicit stop or unrelated notice ends the turn.
         val continues = (linked || entry is ChatEntry.User) && marker != TurnPart.Stop && marker != TurnPart.None &&
             when (val next = rows.getOrNull(i + 1)?.first()) {
-                null -> working
+                null -> false
                 // Without explicit steering metadata, an assistant reply is the safest boundary.
                 is ChatEntry.User -> next.steering || entry !is ChatEntry.Assistant || entry.commentary
                 is ChatEntry.Notice -> next.marker() != TurnPart.None
@@ -49,6 +51,8 @@ internal fun turnParts(rows: List<List<ChatEntry>>, partial: Boolean = false, wo
             entry is ChatEntry.User && linked -> if (continues) TurnPart.Steer else TurnPart.SteerEnd
             entry is ChatEntry.User -> if (continues) TurnPart.Start else TurnPart.None
             !linked -> TurnPart.None
+            !continues && marker == TurnPart.Compaction -> TurnPart.CompactionEnd
+            !continues && marker == TurnPart.Gap -> TurnPart.GapEnd
             marker != null -> marker
             continues -> TurnPart.Through
             entry is ChatEntry.Assistant -> TurnPart.Reply
@@ -59,11 +63,14 @@ internal fun turnParts(rows: List<List<ChatEntry>>, partial: Boolean = false, wo
 
 internal val TurnInset = 19.dp
 private val Axis = 5.dp
+// Compose propagates each header's center through its parents, including expanded groups.
+private val LastMarker = HorizontalAlignmentLine { a, b -> maxOf(a, b) }
 
 /** Read only in drawing, so reflowing a quote or image never triggers another layout. */
 internal class TurnAnchors {
     val bubbleWidth = mutableIntStateOf(0)
     val labelHeight = mutableIntStateOf(0)
+    val lastMarker = mutableIntStateOf(0)
 }
 
 private fun Density.axis() = Axis.roundToPx().toFloat()
@@ -104,7 +111,7 @@ internal fun Modifier.turnLine(part: TurnPart, anchors: TurnAnchors, leadIn: Dp)
                     path.lineTo(x, size.height)
                 }
             }
-            TurnPart.Compaction -> {
+            TurnPart.Compaction, TurnPart.CompactionEnd -> {
                 // Bend the rail itself; a separate icon would leave a line through the middle.
                 val mid = size.height / 2
                 val step = 3.dp.toPx()
@@ -114,23 +121,24 @@ internal fun Modifier.turnLine(part: TurnPart, anchors: TurnAnchors, leadIn: Dp)
                     path.lineTo(x + if (i % 2 == 0) width else -width, mid + (i - 2.5f) * step)
                 }
                 path.lineTo(x, mid + 3 * step)
-                path.lineTo(x, size.height)
+                if (part == TurnPart.Compaction) path.lineTo(x, size.height)
             }
-            TurnPart.Gap -> {
+            TurnPart.Gap, TurnPart.GapEnd -> {
                 // Only dash the omitted row. The lead-in from unloaded history stays solid.
                 path.lineTo(x, 0f)
-                val count = (size.height / 7.dp.toPx()).toInt().coerceAtLeast(2)
-                val pitch = size.height / count
+                val end = if (part == TurnPart.Gap) size.height else (size.height - gap.roundToPx()) / 2
+                if (part == TurnPart.GapEnd) dot = Offset(x, end)
+                val count = (end / 7.dp.toPx()).toInt().coerceAtLeast(2)
+                val pitch = end / count
                 repeat(count) { i ->
                     path.lineTo(x, (i + .25f) * pitch)
                     path.moveTo(x, (i + .75f) * pitch)
                 }
-                path.lineTo(x, size.height)
+                path.lineTo(x, end)
             }
             TurnPart.Stop -> path.lineTo(x, (size.height - gap.roundToPx()) / 2)
-            TurnPart.Through, TurnPart.ActivityEnd -> {
-                path.lineTo(x, if (part == TurnPart.Through) size.height else size.height - gap.roundToPx())
-            }
+            TurnPart.Through -> path.lineTo(x, size.height)
+            TurnPart.ActivityEnd -> path.lineTo(x, anchors.lastMarker.intValue.toFloat())
             TurnPart.Reply -> {
                 path.lineTo(x, y)
                 path.quadraticTo(x, y + r, x + r, y + r)
@@ -148,7 +156,13 @@ internal fun Modifier.turnLine(part: TurnPart, anchors: TurnAnchors, leadIn: Dp)
                 dot?.let { drawCircle(accent, if (part == TurnPart.Start) 2.dp.toPx() else 3.dp.toPx(), it) }
             }
         }
-    }.padding(bottom = gap)
+    }.padding(bottom = gap).then(if (part == TurnPart.ActivityEnd) {
+        Modifier.layout { measurable, constraints ->
+            val child = measurable.measure(constraints)
+            anchors.lastMarker.intValue = child[LastMarker].coerceIn(0, child.height)
+            layout(child.width, child.height) { child.place(0, 0) }
+        }
+    } else Modifier)
 }
 
 /** Use the actual header height, not the combined height of the header and its open details. */
@@ -159,5 +173,8 @@ internal fun Modifier.activityMarker(): Modifier {
         val center = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - axis() else axis(), size.height / 2)
         drawCircle(scheme.surface, 5.dp.toPx(), center)
         drawCircle(scheme.primary, 3.dp.toPx(), center, style = Stroke(1.dp.toPx()))
+    }.layout { measurable, constraints ->
+        val child = measurable.measure(constraints)
+        layout(child.width, child.height, mapOf(LastMarker to child.height / 2)) { child.place(0, 0) }
     }.padding(start = TurnInset)
 }

@@ -96,7 +96,7 @@ action asks with `rex.ui.pick` or `rex.ui.input` show in Compy from revision 17.
 
 ### Agent chat
 
-**Update the host helper to version 5** in Compy before using chat. The helper checks which
+**Update the host helper to version 6** in Compy to load chats with large images. The helper checks which
 conversation belongs to the requested pane, never guessing from the newest file in a project.
 For Rip, Pi and Codex it needs `lsof` or Linux `/proc` access to identify a single transcript
 open for writing by the foreground process. Claude Code uses its per-process session record.

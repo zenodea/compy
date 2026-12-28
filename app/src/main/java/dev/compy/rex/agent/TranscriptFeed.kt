@@ -48,7 +48,7 @@ class TranscriptFeed(
         data object NoAgent : Status
         data object Unverified : Status
         data class Unsupported(val agent: String) : Status
-        data class Failed(val message: String) : Status
+        data class Failed(val message: String, val updateHelper: Boolean = false) : Status
     }
 
     data class Conversation(val agent: String, val id: String)
@@ -82,6 +82,7 @@ class TranscriptFeed(
     private var raw: List<ChatEntry> = emptyList()
     /** True once the oldest entries were dropped to stay within [MAX_ENTRIES], so [start] no longer says where they begin. */
     private var trimmed = false
+    private var needsImageFix = false
 
     private val imageBytes = object : android.util.LruCache<String, ByteArray>(IMAGE_CACHE_BYTES) {
         override fun sizeOf(key: String, value: ByteArray) = value.size
@@ -117,18 +118,12 @@ class TranscriptFeed(
         poll(reopening = true)
         onChecked()
         launch(Dispatchers.Default) {
-            var current: Conversation? = null
-            var reads = 0
+            // Page until the start or the entry cap. A page can contain only tool results
+            // or metadata, so the number of visible messages need not grow on every read.
             while (true) {
-                val live = state.first {
-                    it.status == Status.Live && it.hasOlder && (it.conversation !== current || reads < MAX_READS)
-                }
-                if (live.conversation !== current) {
-                    current = live.conversation
-                    reads = 0
-                }
+                val live = state.first { it.status == Status.Live && it.hasOlder }
                 delay(BACKFILL_MS)
-                if (loadOlder(current)) reads++
+                loadOlder(live.conversation)
             }
         }
         while (true) {
@@ -179,7 +174,8 @@ class TranscriptFeed(
             }
             stop = result["stop"].long() ?: stop
             val entries = parse(result, chunkStart)
-            if (!fresh && entries.isEmpty() && state.value.status == Status.Live) return@withLock
+            val versionChanged = state.value.hostVersion != result["version"].int()
+            if (!fresh && entries.isEmpty() && state.value.status == Status.Live && !versionChanged) return@withLock
             val all = if (fresh) entries else raw + entries
             if (all.size > MAX_ENTRIES) trimmed = true
             raw = all.takeLast(MAX_ENTRIES)
@@ -198,6 +194,13 @@ class TranscriptFeed(
         lock.withLock {
             // A reset creates a new conversation instance even if the host reused its ID.
             if (conversation !== expected || trimmed || state.value.status != Status.Live) return false
+            // The v5 helper can't scan some large images. Don't retry the same failing
+            // page on every poll; keep recent chat live until the helper is updated.
+            if (state.value.canUpdateHost && response.exceptionOrNull()?.message?.contains(PATTERN_ERROR) == true) {
+                needsImageFix = true
+                _state.update { it.copy(hasOlder = false, trimmed = true) }
+                return false
+            }
             val result = validate(response) ?: return false
             if (result.conversationFor(blockId) != conversation) {
                 unverified()
@@ -223,7 +226,7 @@ class TranscriptFeed(
     }
 
     /**
-     * Reads the newest lines and then back towards the start, for search and offline copies.
+     * Reads the newest lines and then back towards the start for an explicit offline copy.
      * It stops at the start, at the most entries a feed keeps, or after [maxReads] reads.
      */
     suspend fun readAll(maxReads: Int = MAX_READS): State {
@@ -241,6 +244,7 @@ class TranscriptFeed(
         stop = 0
         raw = emptyList()
         trimmed = false
+        needsImageFix = false
     }
 
     private fun parse(result: JsonObject, chunkStart: Long): List<ChatEntry> {
@@ -252,8 +256,11 @@ class TranscriptFeed(
 
     private fun publish(result: JsonObject) {
         if (start > 0 && raw.size == MAX_ENTRIES) trimmed = true
+        val version = result["version"].int()
+        if (version != null && version >= 6) needsImageFix = false
+        val partial = trimmed || needsImageFix
         _state.value = State(status = Status.Live, conversation = conversation, agent = conversation?.agent,
-            hostVersion = result["version"].int(), entries = joinResults(raw), hasOlder = start > 0 && !trimmed, trimmed = trimmed)
+            hostVersion = version, entries = joinResults(raw), hasOlder = start > 0 && !partial, trimmed = partial)
     }
 
     private fun unverified() {
@@ -271,6 +278,9 @@ class TranscriptFeed(
         val result = response.getOrElse { e ->
             if (e is RexError && e.code == "not_found") return notInstalled()
             if (e is TimeoutCancellationException) return failed("The host took too long to answer")
+            if (e.message?.contains(PATTERN_ERROR) == true) {
+                return failed("Update the Rex helper to read chats with large images.", updateHelper = true)
+            }
             return failed(e.message ?: "Couldn't read the conversation")
         }
         if (result == null) return failed("The host sent no conversation")
@@ -293,17 +303,18 @@ class TranscriptFeed(
         return null
     }
 
-    private fun failed(message: String): JsonObject? {
+    private fun failed(message: String, updateHelper: Boolean = false): JsonObject? {
         // Keep what was already read on screen; only say why it stopped updating.
-        _state.update { it.copy(status = Status.Failed(message)) }
+        _state.update { it.copy(status = Status.Failed(message, updateHelper)) }
         return null
     }
 
     companion object {
         /** The version of compy.lua this app carries, which knows Claude Code, Codex, Pi and Rip. */
-        const val COMPY_LUA_VERSION = 5
+        const val COMPY_LUA_VERSION = 6
         internal const val VERIFIED_VERSION = 5
         private const val POLL_MS = 1_500L
+        private const val PATTERN_ERROR = "pattern/input too complex"
         private const val BACKFILL_MS = 200L
         private const val MAX_READS = 60
         private const val MAX_ENTRIES = 4_000

@@ -123,8 +123,8 @@ internal class KeepOffline(private val controller: WorkspaceController) {
                         // Chat mode already polls. In terminal mode only read when the pane changes.
                         if (!showingChat && revision == lastRevision) continue
                         val current = feed.state.value
-                        if (showingChat && current === lastChat) continue
-                        val state = if (showingChat && !current.hasOlder) current else feed.readAll()
+                        if (showingChat && (current === lastChat || current.hasOlder)) continue
+                        val state = if (showingChat) current else feed.readAll()
                         if (state.status != TranscriptFeed.Status.Live || state.conversation == null) continue
                         if (state.conversation.key() != expected.conversation) {
                             withContext(Dispatchers.IO) { app.saved.disable(expected.id, expected.fileId) }

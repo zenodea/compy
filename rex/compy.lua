@@ -15,7 +15,7 @@
 -- decides the file, and callers can't name one.
 
 local terminal = "com.superlogical.terminal"
-local VERSION = 5
+local VERSION = 6
 local DEFAULT_BYTES = 256 * 1024
 local MAX_BYTES = 1024 * 1024
 -- A line still longer than this after its blobs are taken out is left out.
@@ -25,7 +25,7 @@ local READ_CHUNK = 256 * 1024
 local MIN_BLOB = 200
 local BLOB_PART = 512 * 1024
 local MAX_LISTED_IMAGES = 300
-local BLOB = '"data":"([%w+/=]+)"'
+local BLOB = '"data":"'
 
 local function read_file(path)
   local f = io.open(path, "rb")
@@ -195,31 +195,68 @@ locators.rip = function(fg)
   return path
 end
 
+-- Rex limits Lua pattern work. Find delimiters literally, and validate only small
+-- slices, never a pattern spanning an entire photo. Share the same indices across
+-- transcript, gallery and image reads. s and e include the prefix and closing quote.
+local function blobs(line, prefix, invalid, minimum)
+  local at, index = 1, 0
+  return function()
+    while true do
+      local s, p = line:find(prefix, at, true)
+      if not s then return end
+      local e = line:find('"', p + 1, true)
+      if not e then return end
+      at = e + 1
+      local first = p + 1
+      if prefix == '"data:image/' then
+        local mime = line:sub(first, math.min(e - 1, first + 127)):match('^[%w.+%-]+;base64,')
+        first = mime and first + #mime or e + 1
+      end
+      if e - first >= minimum then
+        local valid = true
+        for i = first, e - 1, 4096 do
+          if line:sub(i, math.min(i + 4095, e - 1)):find(invalid) then valid = false; break end
+        end
+        if valid then
+          index = index + 1
+          return s, e, index, e - first
+        end
+      end
+    end
+  end
+end
+
+local function replace_blobs(line, prefix, invalid, minimum, replacement)
+  local parts, at = {}, 1
+  for s, e, index, bytes in blobs(line, prefix, invalid, minimum) do
+    parts[#parts + 1] = line:sub(at, s - 1)
+    parts[#parts + 1] = replacement(index, bytes)
+    at = e + 1
+  end
+  if at == 1 then return line end
+  parts[#parts + 1] = line:sub(at)
+  return table.concat(parts)
+end
+
 -- A line with its long base64 blobs replaced by where they are: the line's
 -- offset and the blob's place in it, which compy_image takes.
 local function tidy(line, offset)
-  if #line >= MIN_BLOB and line:find('"data":"', 1, true) then
-    local index = 0
-    line = line:gsub(BLOB, function(data)
-      if #data < MIN_BLOB then return nil end
-      index = index + 1
-      return '"data":"","compy_blob":{"offset":' .. string.format("%d", offset) .. ',"index":' .. index .. ',"bytes":' .. #data .. '}'
+  if #line >= MIN_BLOB and line:find(BLOB, 1, true) then
+    line = replace_blobs(line, BLOB, '[^%w+/=]', MIN_BLOB, function(index, bytes)
+      return '"data":"","compy_blob":{"offset":' .. string.format("%d", offset) .. ',"index":' .. index .. ',"bytes":' .. bytes .. '}'
     end)
   end
   -- Claude Code also keeps a copy of each image it read; the chat never needs it.
   if #line >= MIN_BLOB and line:find('"base64":"', 1, true) then
-    line = line:gsub('"base64":"([%w+/=]+)"', function(data)
-      if #data < MIN_BLOB then return nil end
-      return '"base64":""'
-    end)
+    line = replace_blobs(line, '"base64":"', '[^%w+/=]', MIN_BLOB, function() return '"base64":""' end)
   end
   -- Codex keeps each thought a second time, encrypted, and pictures inside addresses. Neither
   -- is something the chat can show, and both are long.
   if #line >= MIN_BLOB and line:find('"encrypted_content":"', 1, true) then
-    line = line:gsub('"encrypted_content":"[%w+/=_%-]*"', '"encrypted_content":""')
+    line = replace_blobs(line, '"encrypted_content":"', '[^%w+/=_%-]', 0, function() return '"encrypted_content":""' end)
   end
   if #line >= MIN_BLOB and line:find('"data:image/', 1, true) then
-    line = line:gsub('"data:image/[%w.+%-]+;base64,[%w+/=]*"', '"compy-image"')
+    line = replace_blobs(line, '"data:image/', '[^%w+/=]', 0, function() return '"compy-image"' end)
   end
   if #line > MAX_LINE then
     -- What kind of record it was, for the app to say something truer than "too large".
@@ -355,12 +392,8 @@ local function blob_at(f, offset, index)
   f:seek("set", offset)
   local line = f:read("*l")
   if not line then return nil end
-  local n = 0
-  for data in line:gmatch(BLOB) do
-    if #data >= MIN_BLOB then
-      n = n + 1
-      if n == index then return data end
-    end
+  for s, e, n in blobs(line, BLOB, '[^%w+/=]', MIN_BLOB) do
+    if n == index then return line:sub(s + #BLOB, e - 1) end
   end
   return nil
 end
@@ -398,18 +431,11 @@ local function images(ctx, args)
       if not nl then break end
       local line = pending:sub(from, nl - 1)
       if line:find('"type":"image"', 1, true) then
-        local n, at = 0, 1
-        while true do
-          local s, e, data = line:find(BLOB, at)
-          if not s then break end
-          if #data >= MIN_BLOB then
-            n = n + 1
-            -- Only images, not documents: an image block opens just before its data.
-            if line:sub(math.max(1, s - 160), s):find('"type":"image"', 1, true) then
-              found[#found + 1] = { offset = pending_at + from - 1, index = n, bytes = #data }
-            end
+        for s, _, n, bytes in blobs(line, BLOB, '[^%w+/=]', MIN_BLOB) do
+          -- Only images, not documents: an image block opens just before its data.
+          if line:sub(math.max(1, s - 160), s):find('"type":"image"', 1, true) then
+            found[#found + 1] = { offset = pending_at + from - 1, index = n, bytes = bytes }
           end
-          at = e + 1
         end
       end
       from = nl + 1

@@ -295,7 +295,6 @@ private fun SavedViewer(app: AppState, pane: SavedPane, onBack: () -> Unit) {
                     entries = shown.entries,
                     feed = null,
                     hasOlder = false,
-                    loadingOlder = false,
                     trimmed = pane.partialChat,
                     onOpenImage = {},
                     searching = searching,

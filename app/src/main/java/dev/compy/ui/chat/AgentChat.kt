@@ -130,7 +130,6 @@ import dev.compy.rex.agent.ResultEntry
 import dev.compy.rex.agent.TranscriptFeed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.content.MediaType
 import androidx.compose.foundation.content.consume
@@ -222,16 +221,18 @@ private fun AgentConversation(
                     Centered(Modifier.weight(1f)) {
                         Explain((s as? TranscriptFeed.Status.Failed)?.message ?: "Waiting for this conversation", onShowTerminal)
                     }
+                    if (s is TranscriptFeed.Status.Failed && s.updateHelper) UpdateLine(controller, blockId)
                     return@Column
                 }
-                if (s is TranscriptFeed.Status.Failed) Banner(s.message)
+                if (s is TranscriptFeed.Status.Failed) {
+                    Banner(s.message)
+                    if (s.updateHelper && !state.canUpdateHost) UpdateLine(controller, blockId)
+                }
                 ChatBody(
                     entries = state.entries,
                     feed = feed,
                     hasOlder = state.hasOlder,
-                    loadingOlder = state.loadingOlder,
                     trimmed = state.trimmed,
-                    working = status?.isWorking == true || status?.isBlocked == true,
                     onOpenImage = { viewing = it },
                     searching = searching,
                     onCloseSearch = { searching = false },
@@ -281,14 +282,12 @@ internal fun ChatBody(
     entries: List<ChatEntry>,
     feed: TranscriptFeed?,
     hasOlder: Boolean,
-    loadingOlder: Boolean,
     trimmed: Boolean,
     onOpenImage: (ChatImage) -> Unit,
     searching: Boolean,
     onCloseSearch: () -> Unit,
     modifier: Modifier = Modifier,
     topPadding: Dp = 52.dp,
-    working: Boolean = false,
     onSearch: (() -> Unit)? = null,
     onGallery: (() -> Unit)? = null,
     reading: ChatReading? = null,
@@ -321,7 +320,8 @@ internal fun ChatBody(
     val current = matches.getOrNull(at.coerceIn(0, maxOf(0, matches.size - 1)))
     // Keep search indices one-to-one with the transcript, even inside folded tool runs.
     val visibleRows = remember(rows, finding) { if (finding) entries.map { listOf(it) } else rows }
-    LaunchedEffect(current, query, entries.size) {
+    // Older pages append to the newest-first search results. Don't jump back on every page.
+    LaunchedEffect(current, query) {
         if (current != null && current in entries.indices) list.animateScrollToItem(entries.lastIndex - current)
     }
     val away by remember(list) { derivedStateOf { list.canScrollForward } }
@@ -355,11 +355,10 @@ internal fun ChatBody(
     }
     Column(modifier) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            Conversation(visibleRows, feed, hasOlder && !finding, list,
+            Conversation(visibleRows, feed, list,
                 current?.let { shown.getOrNull(it)?.key } ?: prompt, topPadding, onOpenImage, Modifier.fillMaxSize(),
                 onQuote = onQuote.takeUnless { searching }, query = query, follow = !away && !searching,
-                firstUnread = firstUnread.takeUnless { searching }, partial = hasOlder || trimmed, working = working)
-            if (loadingOlder) CircularProgressIndicator(Modifier.align(Alignment.TopCenter).padding(top = 10.dp).size(20.dp), strokeWidth = 2.dp)
+                firstUnread = firstUnread.takeUnless { searching }, partial = hasOlder || trimmed)
             if (!searching && onSearch != null && onGallery != null) {
                 Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 48.dp)) {
                     CornerButton(Icons.Rounded.MoreVert, "Conversation options", { menu = true })
@@ -403,7 +402,10 @@ internal fun ChatBody(
             )
         }
         if (searching) {
-            if (finding && hasOlder && feed != null) SearchOlder(feed)
+            if (finding && hasOlder && feed != null) Text(
+                "Searching older messages…", Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             SearchBar(
                 hint = "Search this conversation",
                 query = query,
@@ -422,31 +424,6 @@ internal fun ChatBody(
         } else {
             footer()
         }
-    }
-}
-
-/** Read one bounded batch per search, not per keystroke. Leaving search cancels the read. */
-@Composable
-private fun SearchOlder(feed: TranscriptFeed) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var batch by remember(feed) { mutableIntStateOf(0) }
-    var reading by remember(feed, batch) { mutableStateOf(true) }
-    LaunchedEffect(feed, lifecycle, batch) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            if (!reading) return@repeatOnLifecycle
-            if (batch == 0) delay(300)
-            feed.readAll(maxReads = OLDER_READS)
-            reading = false
-        }
-    }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            if (reading) "Searching older messages…" else "Recent messages only",
-            Modifier.weight(1f),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (!reading) TextButton(onClick = { batch++ }) { Text("Search older") }
     }
 }
 
@@ -542,7 +519,6 @@ private fun PromptButtons(
 private fun Conversation(
     rows: List<List<ChatEntry>>,
     feed: TranscriptFeed?,
-    hasOlder: Boolean,
     list: LazyListState,
     current: String?,
     topPadding: Dp,
@@ -553,24 +529,15 @@ private fun Conversation(
     follow: Boolean,
     firstUnread: String?,
     partial: Boolean,
-    working: Boolean,
 ) {
-    // Read further back as the first few messages come into view.
-    LaunchedEffect(list, hasOlder, feed) {
-        if (!hasOlder || feed == null) return@LaunchedEffect
-        snapshotFlow { list.firstVisibleItemIndex }
-            .distinctUntilChanged()
-            .collect { first ->
-                if (first >= 4) return@collect
-                // A read can add nothing to show, such as a chunk holding only tool results, and
-                // the list then never moves to ask again. So keep reading, a few times at most.
-                repeat(OLDER_READS) {
-                    val before = feed.state.value.entries.size
-                    feed.loadOlder()
-                    val now = feed.state.value
-                    if (now.entries.size != before || !now.hasOlder || now.status != TranscriptFeed.Status.Live) return@collect
-                }
-            }
+    // Stable item keys keep the reading position on prepend. If the original page didn't
+    // fill the viewport, stay pinned to the bottom when older history fills it up.
+    val oldest = rows.firstOrNull()?.first()?.key
+    var previousOldest by remember(list) { mutableStateOf(oldest) }
+    LaunchedEffect(oldest) {
+        val prepended = previousOldest != oldest && previousOldest != null
+        previousOldest = oldest
+        if (prepended && follow && !list.isScrollInProgress) list.scrollToItem(rows.size)
     }
     // Follow new messages while reading the newest ones, but not while reading back.
     val newest = rows.lastOrNull()?.last()
@@ -598,7 +565,7 @@ private fun Conversation(
         return
     }
     val scheme = MaterialTheme.colorScheme
-    val parts = remember(rows, partial, working) { turnParts(rows, partial, working) }
+    val parts = remember(rows, partial) { turnParts(rows, partial) }
     val selection = rememberSelectionState()
     SelectionContainer(selection, modifier.appendTextContextMenuComponents {
         if (onQuote != null) item(key = "quote", label = "Quote and reply") {
@@ -648,11 +615,11 @@ private fun Conversation(
                             style = MaterialTheme.typography.labelMedium, color = scheme.primary, textAlign = TextAlign.Center)
                     }
                     when {
-                        entry is ChatEntry.Notice && (part == TurnPart.Stop || part == TurnPart.Gap) -> Text(
+                        entry is ChatEntry.Notice && (part == TurnPart.Stop || part == TurnPart.Gap || part == TurnPart.GapEnd) -> Text(
                             entry.text, Modifier.fillMaxWidth().padding(start = TurnInset, top = 4.dp, bottom = 4.dp),
                             style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant,
                         )
-                        part == TurnPart.Compaction && !found -> Spacer(
+                        (part == TurnPart.Compaction || part == TurnPart.CompactionEnd) && !found -> Spacer(
                             Modifier.fillMaxWidth().height(18.dp).semantics { contentDescription = ChatEntry.Notice.COMPACTED },
                         )
                         group.size > 1 -> ActivityGroup(group) { Entry(feed, it, onOpenImage) }
@@ -1084,7 +1051,7 @@ private fun UpdateLine(controller: WorkspaceController, blockId: String) {
     val failed = install as? HostInstall.State.Failed
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            failed?.message ?: "A newer compy.lua is ready for this host",
+            failed?.message ?: "Update compy.lua to load chats with large images",
             Modifier.weight(1f),
             style = MaterialTheme.typography.labelSmall,
             color = if (failed != null) scheme.error else scheme.onSurfaceVariant,
@@ -1143,6 +1110,3 @@ fun ChatToggle(chat: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier
         }
     }
 }
-
-/** How many reads back in a row may add nothing to show before the chat stops asking. */
-private const val OLDER_READS = 8

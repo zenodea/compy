@@ -105,6 +105,33 @@ class TranscriptFeedTest {
         } finally { job.cancelAndJoin() }
     }
 
+    @Test fun hugeImageOnV5PausesOnlyHistoryUntilTheHostUpdates() = runBlocking {
+        var version = 5
+        var attempts = 0
+        val feed = feed { after, before ->
+            when {
+                before != null -> {
+                    attempts++
+                    if (version == 5) throw RexError("lua", "compy.lua:203: pattern/input too complex", 0)
+                    page(0, before, "photo", version = version)
+                }
+                after == null -> page(10, 20, "newest")
+                after == 20L -> page(20, 30, "live")
+                else -> page(after, after, version = version)
+            }
+        }
+        assertTrue(feed.readAll().canUpdateHost)
+        val live = feed.readAll()
+        assertTrue(live.partial)
+        assertEquals(2, live.entries.size)
+        assertEquals(1, attempts)
+        version = 6
+        val recovered = feed.readAll()
+        assertFalse(recovered.canUpdateHost)
+        assertFalse(recovered.partial)
+        assertEquals(listOf("photo", "newest", "live"), recovered.entries.map { (it as ChatEntry.User).text })
+    }
+
     @Test fun cancellingRunCancelsThePendingBackfill() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val cancelled = CompletableDeferred<Unit>()
