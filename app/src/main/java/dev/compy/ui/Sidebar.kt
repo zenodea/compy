@@ -1006,7 +1006,11 @@ private fun SessionWindowRow(
     val pinId = key.pinId
     val pinned = pinId in settings.pinnedWindows
     fun togglePin() {
-        app.updateSettings { it.copy(pinnedWindows = if (pinned) it.pinnedWindows - pinId else it.pinnedWindows + pinId) }
+        // A swipe callback can outlive the row moving to the pinned section.
+        app.updateSettings { current ->
+            val pins = current.pinnedWindows
+            current.copy(pinnedWindows = if (pinId in pins) pins - pinId else pins + pinId)
+        }
     }
     fun close() {
         haptics.reject()
