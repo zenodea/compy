@@ -417,14 +417,17 @@ private fun firstLineOf(text: String) = firstLine(text)
  * `message` with a role: the person, the assistant (text, thinking and tool calls as content
  * blocks), or a tool's result. Other lines record the session, model changes and the like.
  */
-class PiTranscriptParser : TranscriptParser {
+class PiTranscriptParser(private val rip: Boolean = false) : TranscriptParser {
     override fun parse(line: String, key: String): List<ChatEntry> {
         val record = runCatching { lenient.parseToJsonElement(line) }.getOrNull().obj() ?: return emptyList()
         return when (record["type"].str()) {
             "compy-omitted" -> listOf(ChatEntry.Notice(key, OMITTED))
             "compaction" -> listOf(ChatEntry.Notice(key, "Conversation compacted"))
             // What an extension put into the conversation for the person to see.
-            "custom_message" -> if ((record["display"] as? JsonPrimitive)?.booleanOrNull == true) {
+            "custom_message" -> if (rip && record["customType"].str() == "chat" && record["details"].obj()?.get("from").str() != "you") {
+                // Rip inserts team updates between tool calls. Keep the user's own project chat.
+                emptyList()
+            } else if ((record["display"] as? JsonPrimitive)?.booleanOrNull == true) {
                 contentText(record["content"]).trim().takeIf { it.isNotEmpty() }?.let { listOf(ChatEntry.Notice(key, firstLine(it))) }.orEmpty()
             } else {
                 emptyList()
@@ -525,6 +528,7 @@ val CHAT_AGENT_NAMES = setOf("claude", "codex", "pi", "rip")
 fun transcriptParser(agent: String): TranscriptParser? = when (agent) {
     "claude" -> ClaudeTranscriptParser()
     "codex" -> CodexTranscriptParser()
-    "pi", "rip" -> PiTranscriptParser()
+    "pi" -> PiTranscriptParser()
+    "rip" -> PiTranscriptParser(rip = true)
     else -> null
 }

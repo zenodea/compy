@@ -184,6 +184,17 @@ class CodexTranscriptTest {
 }
 
 class RipTranscriptTest {
+    @Test fun hideTeamNotificationsWithoutHidingUserTextOrPiExtensions() {
+        val rip = requireNotNull(transcriptParser("rip"))
+        val team = """{"type":"custom_message","customType":"chat","display":true,"details":{"from":"worker"},"content":[{"type":"text","text":"[chat #3 completed by worker]"}]}"""
+        assertTrue(rip.parse(team, "1").isEmpty())
+        assertTrue(rip.parse(team.replace("worker", "you"), "2").single() is ChatEntry.Notice)
+        assertTrue(rip.parse(team.replace("\"chat\"", "\"note\""), "3").single() is ChatEntry.Notice)
+        assertTrue(PiTranscriptParser().parse(team, "4").single() is ChatEntry.Notice)
+        val prompt = """{"type":"message","message":{"role":"user","content":"[chat #3 completed by worker]"}}"""
+        assertTrue(rip.parse(prompt, "5").single() is ChatEntry.User)
+    }
+
     @Test fun ripIsSelectableAndReadsPiMessages() {
         assertTrue("rip" in CHAT_AGENT_NAMES)
         val parser = requireNotNull(transcriptParser("rip"))
