@@ -68,7 +68,20 @@ class AgentTranscriptTest {
 
     @Test fun readsMessagesTakenInMidTurn() {
         val entries = parse("""{"type":"attachment","attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"also check signup"}}""")
-        assertEquals(listOf(ChatEntry.User("0+0", "also check signup")), entries)
+        assertEquals(listOf(ChatEntry.User("0+0", "also check signup", steering = true)), entries)
+        assertEquals(entries, decodeChat(encodeChat(entries)))
+        assertTrue(parse("""{"type":"attachment","attachment":{"type":"queued_command","origin":{"kind":"agent"},"prompt":"other"}}""").isEmpty())
+    }
+
+    @Test fun interruptionMarkersAreNotPromptsOrToolFailures() {
+        val entries = parse(
+            """{"type":"user","message":{"content":"[Request interrupted by user]"}}""",
+            """{"type":"user","isMeta":true,"message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}""",
+            """{"type":"user","message":{"content":"Explain [Request interrupted by user]"}}""",
+            """{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"[Request interrupted by user]"}]}}""",
+        )
+        assertEquals(listOf("Interrupted", "Interrupted", "Explain [Request interrupted by user]"), entries.map { it.searchText() })
+        assertEquals(2, entries.filterIsInstance<ChatEntry.Notice>().size)
     }
 
     @Test fun keepsWhereImagesAre() {
@@ -93,6 +106,12 @@ class CodexTranscriptTest {
 
     private fun item(body: String) = """{"timestamp":"t","ordinal":1,"type":"event_msg","payload":{"type":"item_completed","item":$body}}"""
     private fun response(body: String) = """{"timestamp":"t","ordinal":1,"type":"response_item","payload":$body}"""
+
+    @Test
+    fun abortedTurnIsInterrupted() {
+        val entries = read("""{"type":"event_msg","payload":{"type":"turn_aborted"}}""")
+        assertEquals(listOf(ChatEntry.Notice("k0", ChatEntry.Notice.INTERRUPTED)), entries)
+    }
 
     @Test
     fun readsWhatWasSaidOnce() {
@@ -204,6 +223,22 @@ class RipTranscriptTest {
 }
 
 class PiTranscriptTest {
+    @Test fun assistantStopReasonsSurviveEmptyAndPartialMessages() {
+        for (agent in listOf("pi", "rip")) {
+            val parser = transcriptParser(agent)!!
+            fun message(body: String) = parser.parse("""{"type":"message","message":$body}""", "k")
+            assertEquals(
+                listOf(ChatEntry.Assistant("k:0", "partial"), ChatEntry.Notice("k:stop", "Interrupted")),
+                message("""{"role":"assistant","content":[{"type":"text","text":"partial"}],"stopReason":"aborted"}"""),
+            )
+            assertEquals(listOf(ChatEntry.Notice("k:stop", "Generation failed")),
+                message("""{"role":"assistant","stopReason":"error","errorMessage":"private details"}"""))
+            assertEquals(listOf(ChatEntry.Notice("k:stop", "Interrupted")),
+                message("""{"role":"assistant","stopReason":"aborted","content":[]}"""))
+            assertTrue(message("""{"role":"toolResult","isError":true,"stopReason":"error"}""").single() is ResultEntry)
+        }
+    }
+
     private fun read(vararg lines: String): List<ChatEntry> {
         val parser = PiTranscriptParser()
         return joinResults(lines.flatMapIndexed { i, line -> parser.parse(line, "k$i") })
@@ -253,6 +288,11 @@ class PiTranscriptTest {
 }
 
 class SavedChatTest {
+    @Test fun legacyUsersAreNotSteering() {
+        val saved = """[{"type":"user","key":"k","text":"hello"}]"""
+        assertEquals(listOf(ChatEntry.User("k", "hello", steering = false)), decodeChat(saved.toByteArray()))
+    }
+
     private val entries = listOf(
         ChatEntry.User("1", "Fix the build", listOf(ChatImage(10, 1, 400), null)),
         ChatEntry.Thinking("2", "Looking at the Makefile"),

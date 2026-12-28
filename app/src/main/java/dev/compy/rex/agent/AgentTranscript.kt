@@ -25,7 +25,12 @@ sealed interface ChatEntry {
     val key: String
 
     @Serializable @SerialName("user")
-    data class User(override val key: String, val text: String, val images: List<ChatImage?> = emptyList()) : ChatEntry
+    data class User(
+        override val key: String,
+        val text: String,
+        val images: List<ChatImage?> = emptyList(),
+        val steering: Boolean = false,
+    ) : ChatEntry
 
     @Serializable @SerialName("assistant")
     data class Assistant(override val key: String, val text: String) : ChatEntry
@@ -47,7 +52,12 @@ sealed interface ChatEntry {
     /** Something about the session itself, such as "Conversation compacted". */
     @Serializable @SerialName("notice")
     data class Notice(override val key: String, val text: String) : ChatEntry {
-        companion object { const val COMPACTED = "Conversation compacted" }
+        companion object {
+            const val COMPACTED = "Conversation compacted"
+            const val OMITTED = "A message too large to show was left out"
+            const val INTERRUPTED = "Interrupted"
+            const val FAILED = "Generation failed"
+        }
     }
 }
 
@@ -144,6 +154,8 @@ private val COMMAND_NAME = Regex("""<command-name>([^<]*)</command-name>""")
 private val COMMAND_ARGS = Regex("""<command-args>([\s\S]*?)</command-args>""")
 private val MENU_COMMANDS = setOf("/model", "/effort")
 
+private val CLAUDE_INTERRUPTS = setOf("[Request interrupted by user]", "[Request interrupted by user for tool use]")
+
 private fun claudeUserText(text: String): String? {
     if (HIDDEN_USER_TEXT.containsMatchIn(text)) return null
     COMMAND_NAME.find(text)?.let { m ->
@@ -163,7 +175,7 @@ class ClaudeTranscriptParser : TranscriptParser {
     override fun parse(line: String, key: String): List<ChatEntry> {
         val record = runCatching { lenient.parseToJsonElement(line) }.getOrNull().obj() ?: return emptyList()
         val type = record["type"].str()
-        if (type == "compy-omitted") return listOf(ChatEntry.Notice(key, "A message too large to show was left out"))
+        if (type == "compy-omitted") return listOf(ChatEntry.Notice(key, ChatEntry.Notice.OMITTED))
         if ((record["isSidechain"] as? JsonPrimitive)?.booleanOrNull == true) return emptyList()
         if (type == "system") {
             return if (record["subtype"].str() == "compact_boundary") listOf(ChatEntry.Notice(key, ChatEntry.Notice.COMPACTED)) else emptyList()
@@ -177,7 +189,7 @@ class ClaudeTranscriptParser : TranscriptParser {
             val images = contentImages(prompt)
             val text = claudeUserText(raw)
             if (text == null && images.isEmpty()) return emptyList()
-            return listOf(ChatEntry.User(key, clipText(text.orEmpty()), images))
+            return listOf(ChatEntry.User(key, clipText(text.orEmpty()), images, steering = true))
         }
         val message = record["message"].obj() ?: return emptyList()
         return when (type) {
@@ -190,16 +202,20 @@ class ClaudeTranscriptParser : TranscriptParser {
     private fun user(record: JsonObject, message: JsonObject, key: String): List<ChatEntry> {
         val meta = (record["isMeta"] as? JsonPrimitive)?.booleanOrNull == true ||
             (record["isCompactSummary"] as? JsonPrimitive)?.booleanOrNull == true
-        if (meta) return emptyList()
         val content = message["content"]
-        content.str()?.let { text -> return claudeUserText(text)?.let { listOf(ChatEntry.User(key, clipText(it))) }.orEmpty() }
         val out = mutableListOf<ChatEntry>()
         val typed = mutableListOf<String>()
+        var interrupted = false
+        fun addText(text: String) {
+            if (text.trim() in CLAUDE_INTERRUPTS) interrupted = true
+            else if (!meta) claudeUserText(text)?.let { typed += it }
+        }
+        content.str()?.let(::addText)
         val images = mutableListOf<ChatImage?>()
         content.arr().orEmpty().forEachIndexed { i, block ->
             val b = block.obj() ?: return@forEachIndexed
             when (b["type"].str()) {
-                "tool_result" -> out += ResultEntry(
+                "tool_result" -> if (!meta) out += ResultEntry(
                     "$key:$i",
                     b["tool_use_id"].str().orEmpty(),
                     ToolResult(
@@ -208,11 +224,12 @@ class ClaudeTranscriptParser : TranscriptParser {
                         images = contentImages(b["content"]),
                     ),
                 )
-                "text" -> b["text"].str()?.let(::claudeUserText)?.let { typed += it }
-                "image" -> images += imageOf(b)
+                "text" -> b["text"].str()?.let(::addText)
+                "image" -> if (!meta) images += imageOf(b)
             }
         }
         if (typed.isNotEmpty() || images.isNotEmpty()) out.add(0, ChatEntry.User(key, clipText(typed.joinToString("\n")), images))
+        if (interrupted) out += ChatEntry.Notice("$key:stop", ChatEntry.Notice.INTERRUPTED)
         return out
     }
 
@@ -253,8 +270,6 @@ fun joinResults(entries: List<ChatEntry>): List<ChatEntry> {
         }
     }
 }
-
-private const val OMITTED = "A message too large to show was left out"
 
 /**
  * Tells the second record of a message from the first. Codex writes what the agent says twice,
@@ -302,7 +317,7 @@ class CodexTranscriptParser : TranscriptParser {
         val record = runCatching { lenient.parseToJsonElement(line) }.getOrNull().obj() ?: return emptyList()
         val entries = when (record["type"].str()) {
             // A compaction is one very long record; the item that goes with it says it happened.
-            "compy-omitted" -> if (record["was"].str() == "compacted") emptyList() else listOf(ChatEntry.Notice(key, OMITTED))
+            "compy-omitted" -> if (record["was"].str() == "compacted") emptyList() else listOf(ChatEntry.Notice(key, ChatEntry.Notice.OMITTED))
             "event_msg" -> event(record["payload"].obj() ?: return emptyList(), key)
             "response_item" -> response(record["payload"].obj() ?: return emptyList(), key)
             else -> emptyList()
@@ -338,7 +353,7 @@ class CodexTranscriptParser : TranscriptParser {
         "user_message" -> user(payload["message"].str(), key)
         "agent_message" -> assistant(payload["message"].str(), null, "item", key)
         "agent_reasoning" -> payload["text"].str()?.trim()?.takeIf { it.isNotEmpty() }?.let { listOf(ChatEntry.Thinking(key, clipText(it))) }.orEmpty()
-        "turn_aborted" -> listOf(ChatEntry.Notice(key, "Interrupted"))
+        "turn_aborted" -> listOf(ChatEntry.Notice(key, ChatEntry.Notice.INTERRUPTED))
         else -> emptyList()
     }
 
@@ -423,7 +438,7 @@ class PiTranscriptParser(private val rip: Boolean = false) : TranscriptParser {
     override fun parse(line: String, key: String): List<ChatEntry> {
         val record = runCatching { lenient.parseToJsonElement(line) }.getOrNull().obj() ?: return emptyList()
         return when (record["type"].str()) {
-            "compy-omitted" -> listOf(ChatEntry.Notice(key, OMITTED))
+            "compy-omitted" -> listOf(ChatEntry.Notice(key, ChatEntry.Notice.OMITTED))
             "compaction" -> listOf(ChatEntry.Notice(key, ChatEntry.Notice.COMPACTED))
             // What an extension put into the conversation for the person to see.
             "custom_message" -> if (rip && record["customType"].str() == "chat" && record["details"].obj()?.get("from").str() != "you") {
@@ -454,6 +469,10 @@ class PiTranscriptParser(private val rip: Boolean = false) : TranscriptParser {
                 "toolCall" -> ChatEntry.Tool(k, b["id"].str().orEmpty(), b["name"].str() ?: "tool", toolSummary(b["arguments"]), toolInput(b["arguments"]))
                 else -> null
             }
+        } + when (message["stopReason"].str()) {
+            "aborted" -> listOf(ChatEntry.Notice("$key:stop", ChatEntry.Notice.INTERRUPTED))
+            "error" -> listOf(ChatEntry.Notice("$key:stop", ChatEntry.Notice.FAILED))
+            else -> emptyList()
         }
         "toolResult" -> listOf(
             ResultEntry(
