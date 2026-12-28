@@ -177,6 +177,7 @@ class HostInstallTest {
             4 to "00738ef5363ae95504769070ccf15c74bbee3eea0f5d842fd0d88214a38206bf",
             5 to "069dd417bfcb3460d4f8a81f51bbc817ae03fed4ad259f9bf108aae6c447ad0f",
             6 to "58b3d4ec5ccefe4d9bdfe749e1d53194265eb004fac973bb0d61a9d8b1a95fa5",
+            7 to "33238defa128ebfce808297fafc0ee2a482bfa0a17b6c1b59514d190978e33df",
         )
     }
 }

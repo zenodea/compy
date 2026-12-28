@@ -125,11 +125,32 @@ class TranscriptFeedTest {
         assertTrue(live.partial)
         assertEquals(2, live.entries.size)
         assertEquals(1, attempts)
-        version = 6
+        version = 7
         val recovered = feed.readAll()
         assertFalse(recovered.canUpdateHost)
         assertFalse(recovered.partial)
         assertEquals(listOf("photo", "newest", "live"), recovered.entries.map { (it as ChatEntry.User).text })
+    }
+
+    @Test fun oversizedControlPageResumesAfterHelperUpdate() = runBlocking {
+        var version = 6
+        var attempts = 0
+        val feed = feed { after, before ->
+            when {
+                before != null -> {
+                    attempts++
+                    if (version < 7) throw RexError("limit", "control response exceeds 1048576 bytes", 0)
+                    page(0, before, "older", version = version)
+                }
+                after == null -> page(10, 20, "recent", version = version)
+                else -> page(after, after, version = version)
+            }
+        }
+        assertTrue(feed.readAll().partial)
+        assertEquals(TranscriptFeed.Status.Live, feed.readAll().status)
+        assertEquals(1, attempts)
+        version = 7
+        assertEquals(listOf("older", "recent"), feed.readAll().entries.map { (it as ChatEntry.User).text })
     }
 
     @Test fun cancellingRunCancelsThePendingBackfill() = runBlocking {

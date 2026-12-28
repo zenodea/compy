@@ -8,7 +8,10 @@ local claude = { pid = 42, sessionId = "session-42" }
 rex = {
   action = function(action) actions[action.name] = action.run end,
   block = { call = function() return { foreground = fg, home = "/home" } end },
-  json = { decode = function(line)
+  json = { encode = function(line)
+    -- Rex escapes HTML-sensitive characters even inside JSON strings.
+    return '"' .. line:gsub('<', '\\u003c'):gsub('"', '\\"') .. '"'
+  end, decode = function(line)
     if line == "metadata" then return claude end
     return { type = "session", id = line:match('^%{"type":"session","id":"(.-)"%}$') }
   end },
@@ -31,7 +34,7 @@ end
 
 local function read(expected, action)
   local r = actions[action or "compy_transcript"](ctx, { offset = 0, index = 1 })
-  assert(r.version == 6 and r.block_id == ctx.block_id and r.agent == fg.name)
+  assert(r.version == 7 and r.block_id == ctx.block_id and r.agent == fg.name)
   if expected then
     assert(r.available and r.session == expected, "expected " .. expected .. ", got " .. tostring(r.session))
   else
@@ -77,6 +80,24 @@ local tail = actions.compy_image(ctx, {offset = photo.offset, index = photo.inde
 assert(tail.done and tail.data == big:sub(-99))
 files[a] = '{"base64":"' .. big .. '","encrypted_content":"' .. big .. '-_","url":"data:image/png;base64,' .. big .. '"}\n'
 assert(read(a .. '#').lines[1] == '{"base64":"","encrypted_content":"","url":"compy-image"}')
+-- A small raw page can exceed Rex's 1 MiB limit after JSON escaping. Both
+-- directions must preserve all records and file offsets across page boundaries.
+local records = {}
+for i = 1, 4 do records[i] = '{"id":' .. i .. ',"text":"' .. string.rep('<', 65000) .. '"}' end
+files[a] = table.concat(records, '\n') .. '\n'
+local front, back = 0, #files[a]
+for i = 1, 4 do
+  local page = actions.compy_transcript(ctx, {after = front})
+  assert(#page.lines == 1 and page.lines[1] == records[i] and page.start == front)
+  front = page.stop
+  page = actions.compy_transcript(ctx, {before = back})
+  assert(#page.lines == 1 and page.lines[1] == records[5-i] and page.stop == back)
+  back = page.start
+end
+assert(front == #files[a] and back == 0)
+files[a] = '{"text":"' .. string.rep('<', 190000) .. '"}\nnext\n'
+local skipped = actions.compy_transcript(ctx, {after = 0})
+assert(skipped.lines[1]:find('compy-omitted', 1, true) and skipped.lines[2] == 'next' and skipped.stop == #files[a])
 files[a] = previous
 lsof = fd(b)
 assert(read(b .. "#").lines[1] == "other")

@@ -82,7 +82,7 @@ class TranscriptFeed(
     private var raw: List<ChatEntry> = emptyList()
     /** True once the oldest entries were dropped to stay within [MAX_ENTRIES], so [start] no longer says where they begin. */
     private var trimmed = false
-    private var needsImageFix = false
+    private var requiredHistoryVersion = 0
 
     private val imageBytes = object : android.util.LruCache<String, ByteArray>(IMAGE_CACHE_BYTES) {
         override fun sizeOf(key: String, value: ByteArray) = value.size
@@ -194,10 +194,10 @@ class TranscriptFeed(
         lock.withLock {
             // A reset creates a new conversation instance even if the host reused its ID.
             if (conversation !== expected || trimmed || state.value.status != Status.Live) return false
-            // The v5 helper can't scan some large images. Don't retry the same failing
-            // page on every poll; keep recent chat live until the helper is updated.
-            if (state.value.canUpdateHost && response.exceptionOrNull()?.message?.contains(PATTERN_ERROR) == true) {
-                needsImageFix = true
+            // Don't retry a page the current helper can't return on every live poll.
+            val required = requiredVersion(response.exceptionOrNull())
+            if (required > (state.value.hostVersion ?: 0)) {
+                requiredHistoryVersion = required
                 _state.update { it.copy(hasOlder = false, trimmed = true) }
                 return false
             }
@@ -244,7 +244,7 @@ class TranscriptFeed(
         stop = 0
         raw = emptyList()
         trimmed = false
-        needsImageFix = false
+        requiredHistoryVersion = 0
     }
 
     private fun parse(result: JsonObject, chunkStart: Long): List<ChatEntry> {
@@ -257,8 +257,8 @@ class TranscriptFeed(
     private fun publish(result: JsonObject) {
         if (start > 0 && raw.size == MAX_ENTRIES) trimmed = true
         val version = result["version"].int()
-        if (version != null && version >= 6) needsImageFix = false
-        val partial = trimmed || needsImageFix
+        if (version != null && version >= requiredHistoryVersion) requiredHistoryVersion = 0
+        val partial = trimmed || requiredHistoryVersion > 0
         _state.value = State(status = Status.Live, conversation = conversation, agent = conversation?.agent,
             hostVersion = version, entries = joinResults(raw), hasOlder = start > 0 && !partial, trimmed = partial)
     }
@@ -278,8 +278,8 @@ class TranscriptFeed(
         val result = response.getOrElse { e ->
             if (e is RexError && e.code == "not_found") return notInstalled()
             if (e is TimeoutCancellationException) return failed("The host took too long to answer")
-            if (e.message?.contains(PATTERN_ERROR) == true) {
-                return failed("Update the Rex helper to read chats with large images.", updateHelper = true)
+            if (requiredVersion(e) > (state.value.hostVersion ?: 0)) {
+                return failed("Update the Rex helper to load large chat messages and images.", updateHelper = true)
             }
             return failed(e.message ?: "Couldn't read the conversation")
         }
@@ -311,10 +311,14 @@ class TranscriptFeed(
 
     companion object {
         /** The version of compy.lua this app carries, which knows Claude Code, Codex, Pi and Rip. */
-        const val COMPY_LUA_VERSION = 6
+        const val COMPY_LUA_VERSION = 7
         internal const val VERIFIED_VERSION = 5
         private const val POLL_MS = 1_500L
-        private const val PATTERN_ERROR = "pattern/input too complex"
+        private fun requiredVersion(error: Throwable?): Int = when {
+            error?.message?.contains("control response exceeds") == true -> 7
+            error?.message?.contains("pattern/input too complex") == true -> 6
+            else -> 0
+        }
         private const val BACKFILL_MS = 200L
         private const val MAX_READS = 60
         private const val MAX_ENTRIES = 4_000

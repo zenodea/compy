@@ -15,9 +15,11 @@
 -- decides the file, and callers can't name one.
 
 local terminal = "com.superlogical.terminal"
-local VERSION = 6
+local VERSION = 7
 local DEFAULT_BYTES = 256 * 1024
-local MAX_BYTES = 1024 * 1024
+-- Rex caps the whole control reply at 1 MiB. Reserve space for the envelope,
+-- session identity and offsets. Lines are JSON strings inside that reply.
+local MAX_BYTES = 960 * 1024
 -- A line still longer than this after its blobs are taken out is left out.
 local MAX_LINE = 1024 * 1024
 local READ_CHUNK = 256 * 1024
@@ -258,12 +260,15 @@ local function tidy(line, offset)
   if #line >= MIN_BLOB and line:find('"data:image/', 1, true) then
     line = replace_blobs(line, '"data:image/', '[^%w+/=]', 0, function() return '"compy-image"' end)
   end
-  if #line > MAX_LINE then
-    -- What kind of record it was, for the app to say something truer than "too large".
+  -- Count the encoded string plus a separator. In particular, '<' can cost six
+  -- bytes, and widening a backward read can bring in many records at once.
+  local bytes = #line <= MAX_BYTES and #rex.json.encode(line) + 1
+  if not bytes or bytes > MAX_BYTES then
     local kind = line:sub(1, 300):match('"type":"([%w_%-]+)"') or ""
-    return '{"type":"compy-omitted","bytes":' .. #line .. ',"was":"' .. kind .. '"}'
+    line = '{"type":"compy-omitted","bytes":' .. #line .. ',"was":"' .. kind .. '"}'
+    bytes = #rex.json.encode(line) + 1
   end
-  return line
+  return line, bytes
 end
 
 -- Complete lines from start, until about `budget` bytes. A line still being
@@ -283,19 +288,21 @@ local function forward(f, start, size, budget)
     while true do
       local nl = pending:find("\n", from, true)
       if not nl then break end
-      local line = tidy(pending:sub(from, nl - 1), pending_at + from - 1)
+      local line, bytes = tidy(pending:sub(from, nl - 1), pending_at + from - 1)
+      if used + bytes > budget and #lines > 0 then return lines, pending_at + from - 1 end
       lines[#lines + 1] = line
-      used = used + #line
+      used = used + bytes
       from = nl + 1
       if used >= budget then break end
     end
     pending = pending:sub(from)
     if #pending > 32 * MAX_LINE then
       -- A line too long to keep: skip to its end.
-      lines[#lines + 1] = '{"type":"compy-omitted","bytes":' .. #pending .. '}'
+      if #lines > 0 then return lines, pending_at end
+      lines[1] = '{"type":"compy-omitted","bytes":' .. #pending .. '}'
       pending = ""
       f:read("*l")
-      pos = f:seek("cur")
+      return lines, f:seek("cur")
     end
   end
   return lines, pos - #pending
@@ -314,15 +321,27 @@ local function backward(f, stop, budget)
       if not nl then from = nil else from = nl + 1 end
     end
     if from and (from <= #data or start == 0) then
-      local lines, first = {}, start + from - 1
-      local pos = from
-      while pos <= #data do
-        local nl = data:find("\n", pos, true)
+      local offsets = { from }
+      while true do
+        local nl = data:find("\n", offsets[#offsets], true)
         if not nl then break end
-        lines[#lines + 1] = tidy(data:sub(pos, nl - 1), start + pos - 1)
-        pos = nl + 1
+        offsets[#offsets + 1] = nl + 1
       end
-      return lines, first, start + pos - 1
+      -- Keep the newest contiguous suffix. Advance by original file bytes, not
+      -- the encoded length, so the next page ends exactly where this one begins.
+      local lines, used, first = {}, 0, offsets[#offsets]
+      for i = #offsets - 1, 1, -1 do
+        local pos = offsets[i]
+        local line, bytes = tidy(data:sub(pos, first - 2), start + pos - 1)
+        if used + bytes > budget and #lines > 0 then break end
+        lines[#lines + 1] = line
+        used, first = used + bytes, pos
+      end
+      for i = 1, math.floor(#lines / 2) do
+        local j = #lines - i + 1
+        lines[i], lines[j] = lines[j], lines[i]
+      end
+      return lines, start + first - 1, start + offsets[#offsets] - 1
     end
     if start == 0 or window >= 64 * MAX_LINE then return {}, stop, stop end
     window = window * 4

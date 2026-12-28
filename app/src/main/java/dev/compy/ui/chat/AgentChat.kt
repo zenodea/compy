@@ -1051,7 +1051,7 @@ private fun UpdateLine(controller: WorkspaceController, blockId: String) {
     val failed = install as? HostInstall.State.Failed
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            failed?.message ?: "Update compy.lua to load chats with large images",
+            failed?.message ?: "Update compy.lua to load large chat messages and images",
             Modifier.weight(1f),
             style = MaterialTheme.typography.labelSmall,
             color = if (failed != null) scheme.error else scheme.onSurfaceVariant,
