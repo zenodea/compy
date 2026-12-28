@@ -12,7 +12,7 @@ class AlertRulesTest {
     private fun status(state: String, at: String? = "2026-11-05T11:59:00Z") = ProgramStatus(state, null, "claude", null, updatedAt = at)
 
     @Test fun retryIsForOneReplyInOnePaneAndOnlyOnce() {
-        val replies = UnsentReplies()
+        val replies = UnsentReplies { 0L }
         val old = replies.save("pane", "first")
         val token = replies.save("pane", "second")
         assertEquals(null, replies.take("other", token))
@@ -22,6 +22,17 @@ class AlertRulesTest {
         val cancelled = replies.save("pane", "third")
         replies.clear("pane")
         assertEquals(null, replies.take("pane", cancelled))
+    }
+
+    @Test fun retryExpiresEvenIfTheCleanupJobHasNotRun() {
+        var elapsed = 100L
+        val replies = UnsentReplies { elapsed }
+        val expired = replies.save("pane", "first")
+        elapsed += 1
+        val current = replies.save("other", "second")
+        elapsed += 299_999
+        assertEquals(null, replies.take("pane", expired))
+        assertEquals("second", replies.take("other", current))
     }
 
     @Test fun onlyBlockedErrorAndDoneAlert() {

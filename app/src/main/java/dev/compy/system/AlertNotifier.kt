@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
@@ -72,21 +73,24 @@ internal fun shouldAlert(previous: ProgramStatus?, status: ProgramStatus, now: I
 }
 
 private const val FINISHED_RECENT_SECONDS = 600L
+private const val RETRY_LIFETIME_MS = 5 * 60_000L
 
 /** A reply may be a password. Keep it out of notification extras, history and persistent storage. */
-internal class UnsentReplies {
-    private class Draft(val token: String, val text: String)
+internal class UnsentReplies(private val elapsedMs: () -> Long) {
+    private class Draft(val token: String, val text: String, val savedAt: Long)
     private val drafts = ConcurrentHashMap<String, Draft>()
 
     fun save(block: String, text: String): String {
         val token = UUID.randomUUID().toString()
-        drafts[block] = Draft(token, text)
+        drafts[block] = Draft(token, text, elapsedMs())
         return token
     }
 
     fun take(block: String, token: String): String? {
         val draft = drafts[block] ?: return null
-        return if (draft.token == token && drafts.remove(block, draft)) draft.text else null
+        if (draft.token != token || !drafts.remove(block, draft)) return null
+        // The cleanup coroutine may not have run yet, especially just after the phone woke up.
+        return draft.text.takeIf { elapsedMs() - draft.savedAt < RETRY_LIFETIME_MS }
     }
 
     fun clear(block: String) { drafts.remove(block) }
@@ -96,7 +100,7 @@ internal class UnsentReplies {
 class AlertNotifier(private val context: Context, private val app: AppState) {
     private val seen = context.getSharedPreferences("alerts", Context.MODE_PRIVATE)
     private val manager = NotificationManagerCompat.from(context)
-    internal val replies = UnsentReplies()
+    internal val replies = UnsentReplies(SystemClock::elapsedRealtime)
 
     suspend fun watch(connection: ServerConnection) {
         AlertChannels.create(context)
@@ -285,7 +289,6 @@ class AlertNotifier(private val context: Context, private val app: AppState) {
     private companion object {
         const val NOTIFICATION_ID = 2
         const val REPLY_CONFIRM_MS = 3_000L
-        const val RETRY_LIFETIME_MS = 5 * 60_000L
     }
 }
 

@@ -65,6 +65,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.io.File
@@ -230,8 +231,8 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (_foreground.value || watching) {
-                        _connections.value.values.forEach { it.retryNow() }
+                    scope.launch(Dispatchers.Main) {
+                        if (_foreground.value || watching) _connections.value.values.forEach { it.retryNow() }
                     }
                 }
             },
@@ -251,7 +252,7 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
         _connections.value[serverId]?.retryNow()
     }
 
-    private fun syncConnections(saved: List<SavedServer>) {
+    private suspend fun syncConnections(saved: List<SavedServer>) {
         val current = _connections.value
         val next = saved.associate { s ->
             val existing = current[s.id]
@@ -280,8 +281,6 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
                     it.acceptsClipboard = { _foreground.value }
                     val self = it
                     it.isMuted = { block -> isMuted(self, block) }
-                    if (!_foreground.value) it.pauseStreams()
-                    if (_foreground.value || watching) it.connect()
                 }
             }
         }
@@ -289,7 +288,16 @@ class AppState(private val context: Context) : DefaultLifecycleObserver {
             connection.shutdown()
             tunnels.remove(id)?.close()
         }
-        _connections.value = InOrder(next)
+        // A foreground or service start between checking visibility and publishing the map
+        // would skip these connections and leave them paused until the next app switch.
+        withContext(Dispatchers.Main) {
+            for ((id, connection) in next) {
+                if (current[id] === connection) continue
+                if (!_foreground.value) connection.pauseStreams()
+                if (_foreground.value || watching) connection.connect()
+            }
+            _connections.value = InOrder(next)
+        }
     }
 
     private suspend fun watchHost(c: ServerConnection) = coroutineScope {

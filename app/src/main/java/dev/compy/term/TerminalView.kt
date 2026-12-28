@@ -48,6 +48,13 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
+/** The terminal receives one key per code point, not per UTF-16 code unit. */
+internal inline fun editComposition(old: String, new: String, backspace: () -> Unit, type: (String) -> Unit) {
+    val common = old.commonPrefixWith(new).length
+    repeat(old.codePointCount(common, old.length)) { backspace() }
+    if (common < new.length) type(new.substring(common))
+}
+
 /** Center the selected rows in the visible part of the grid. For a tall match show its start. */
 internal fun matchLift(start: Int, end: Int, rowHeight: Float, room: Float, overflow: Float): Float {
     val spare = room - (end - start + 1) * rowHeight
@@ -1954,10 +1961,7 @@ class TerminalView(context: Context, private val fonts: () -> TerminalFonts) : V
 
         /** Keyboards may rewrite composing text, so send only what differs from before. */
         private fun replaceComposing(new: String, final: Boolean) {
-            val common = composing.commonPrefixWith(new).length
-            repeat(composing.length - common) { sendPlainKey(RexKey.BACKSPACE) }
-            val added = new.substring(common)
-            if (added.isNotEmpty()) typed(added)
+            editComposition(composing, new, { sendPlainKey(RexKey.BACKSPACE) }, ::typed)
             composing = if (final) "" else new
         }
 
