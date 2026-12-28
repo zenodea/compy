@@ -1,0 +1,1 @@
+Chat keeps a single line through steering messages, queued prompts and partially loaded history. A zigzag marks compaction, dashes mark omitted content, and a stop marker shows interruptions. The line stays open while the agent works. Failed tools no longer imply the whole turn stopped.
