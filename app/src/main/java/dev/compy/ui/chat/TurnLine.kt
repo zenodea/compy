@@ -18,7 +18,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.compy.rex.agent.ChatEntry
 
-internal enum class TurnPart { None, Start, Through, Compaction, Reply, ActivityEnd }
+internal enum class TurnPart { None, Start, Through, Compaction, Steer, SteerEnd, Reply, ActivityEnd }
+
+private fun ChatEntry?.isActivity() = this is ChatEntry.Tool || this is ChatEntry.Thinking
 
 private fun ChatEntry.breaksTurn() = this is ChatEntry.User ||
     (this is ChatEntry.Notice && text != ChatEntry.Notice.COMPACTED)
@@ -33,13 +35,19 @@ internal fun turnParts(rows: List<List<ChatEntry>>, partial: Boolean = false): L
         val continues = next != null && !next.breaksTurn()
         when {
             entry is ChatEntry.User -> {
+                // Rip records steering as a normal prompt between tool rounds, not a distinct role.
+                val steering = linked && rows.getOrNull(i - 1)?.last().isActivity()
                 linked = continues
-                if (linked) TurnPart.Start else TurnPart.None
+                when {
+                    steering -> if (continues) TurnPart.Steer else TurnPart.SteerEnd
+                    linked -> TurnPart.Start
+                    else -> TurnPart.None
+                }
             }
             entry.breaksTurn() -> { linked = false; TurnPart.None }
             !linked -> TurnPart.None
             entry is ChatEntry.Notice -> TurnPart.Compaction
-            continues -> TurnPart.Through
+            continues || (entry.isActivity() && next is ChatEntry.User) -> TurnPart.Through
             entry is ChatEntry.Assistant -> TurnPart.Reply
             else -> TurnPart.ActivityEnd
         }
@@ -70,12 +78,21 @@ internal fun Modifier.turnLine(part: TurnPart, anchors: TurnAnchors, leadIn: Dp)
         val stroke = Stroke(1.dp.toPx().coerceAtLeast(1f), join = StrokeJoin.Round)
         val path = Path()
         var dot: Offset? = null
-        if (part != TurnPart.Start && part != TurnPart.None) path.moveTo(x, -leadIn.roundToPx().toFloat())
+        val top = -leadIn.roundToPx().toFloat()
+        path.moveTo(x, top)
         when (part) {
-            TurnPart.Start -> {
+            TurnPart.Start, TurnPart.Steer, TurnPart.SteerEnd -> {
                 val mid = (size.height - gap.roundToPx() + y) / 2
                 val end = size.width - anchors.bubbleWidth.intValue - 6.dp.toPx()
-                if (end > x + r && anchors.bubbleWidth.intValue > 0) {
+                if (part != TurnPart.Start) {
+                    // Stroke the spine once. The horizontal branch starts at the same filled node.
+                    path.lineTo(x, if (part == TurnPart.Steer) size.height else mid)
+                    dot = Offset(x, mid)
+                    if (anchors.bubbleWidth.intValue > 0 && end > x) {
+                        path.moveTo(x, mid)
+                        path.lineTo(end, mid)
+                    }
+                } else if (end > x + r && anchors.bubbleWidth.intValue > 0) {
                     dot = Offset(end, mid)
                     path.moveTo(end, mid)
                     path.lineTo(x + r, mid)
@@ -107,7 +124,7 @@ internal fun Modifier.turnLine(part: TurnPart, anchors: TurnAnchors, leadIn: Dp)
         onDrawBehind {
             scale(if (layoutDirection == LayoutDirection.Rtl) -1f else 1f, 1f) {
                 drawPath(path, accent.copy(alpha = .45f), style = stroke)
-                dot?.let { drawCircle(accent, 2.dp.toPx(), it) }
+                dot?.let { drawCircle(accent, if (part == TurnPart.Start) 2.dp.toPx() else 3.dp.toPx(), it) }
             }
         }
     }.padding(bottom = gap)

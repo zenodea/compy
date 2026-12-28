@@ -44,10 +44,22 @@ class ActivityRowsTest {
             ChatEntry.Thinking("c", "looking"), tool("d"), tool("e"), ChatEntry.Assistant("f", "done"),
             ChatEntry.User("g", "more"), tool("h"), ChatEntry.User("i", "waiting"))
         assertEquals(listOf(TurnPart.Start, TurnPart.Through, TurnPart.Through, TurnPart.Reply,
-            TurnPart.Start, TurnPart.ActivityEnd, TurnPart.None), turnParts(groupActivity(turns)))
+            TurnPart.Start, TurnPart.Through, TurnPart.SteerEnd), turnParts(groupActivity(turns)))
         assertEquals(listOf(TurnPart.Start, TurnPart.Through, TurnPart.Through, TurnPart.Through,
-            TurnPart.Through, TurnPart.Reply, TurnPart.Start, TurnPart.ActivityEnd, TurnPart.None),
+            TurnPart.Through, TurnPart.Reply, TurnPart.Start, TurnPart.Through, TurnPart.SteerEnd),
             turnParts(turns.map { listOf(it) }))
+    }
+
+    @Test
+    fun steeringBranchesFromActivityButFollowUpAfterReplyStartsFresh() {
+        val entries = listOf(ChatEntry.User("a", "check"), tool("b"), ChatEntry.Thinking("c", "reading"),
+            ChatEntry.User("d", "also check tests"), tool("e"), ChatEntry.Assistant("f", "done"),
+            ChatEntry.User("g", "next"), tool("h"))
+        val parts = listOf(TurnPart.Start, TurnPart.Through, TurnPart.Steer, TurnPart.Through,
+            TurnPart.Reply, TurnPart.Start, TurnPart.ActivityEnd)
+        assertEquals(parts, turnParts(groupActivity(entries)))
+        assertEquals(parts.drop(1), turnParts(groupActivity(entries.drop(1)), partial = true))
+        assertEquals(TurnPart.Steer, turnParts(entries.map { listOf(it) })[3])
     }
 
     @Test
