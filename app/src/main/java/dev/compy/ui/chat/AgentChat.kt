@@ -800,7 +800,7 @@ private fun Expandable(
         if (detail != null) ActivityDetails(open) {
             Row(Modifier.fillMaxWidth().padding(start = TurnInset + 6.dp, end = 6.dp, bottom = 10.dp)) {
                 Text(
-                    highlightMatch(AnnotatedString(detail), highlight),
+                    highlightMatch(linkedText(detail, scheme.primary), highlight),
                     Modifier.weight(1f).heightIn(max = 420.dp)
                         .verticalScroll(rememberScrollState())
                         .then(if (mono) Modifier.horizontalScroll(rememberScrollState()) else Modifier),

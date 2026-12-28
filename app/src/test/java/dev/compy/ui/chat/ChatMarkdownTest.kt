@@ -51,6 +51,23 @@ class ChatMarkdownTest {
         assertEquals("_private_var and foo__bar__baz but this and that", text.text)
     }
 
+    @Test fun plainWebLinksAreStyledAndKeepBalancedDelimiters() {
+        val raw = "See (https://x.dev/wiki/a_(b)), http://127.0.0.1:8731/?v=3#D+E and www.example.org."
+        for (text in listOf(linkedText(raw, Color.Blue), inlineMarkdown(raw, Color.Gray, Color.Blue))) {
+            assertEquals(raw, text.text)
+            val links = text.getLinkAnnotations(0, text.length).map { it.item as LinkAnnotation.Url }
+            assertEquals(listOf("https://x.dev/wiki/a_(b)", "http://127.0.0.1:8731/?v=3#D+E", "https://www.example.org"), links.map { it.url })
+            assertEquals(Color.Blue, links.first().styles?.style?.color)
+            assertEquals(androidx.compose.ui.text.style.TextDecoration.Underline, links.first().styles?.style?.textDecoration)
+        }
+    }
+
+    @Test fun formattedDownloadsAndCodeUrlsAreTappableButNotCredentialsOrFiles() {
+        val text = inlineMarkdown("[**Download APK**](https://x.dev/app.apk) `https://x.dev/a_b` file:///tmp/x https://a@b.dev", Color.Gray, Color.Blue)
+        assertEquals("Download APK https://x.dev/a_b file:///tmp/x https://a@b.dev", text.text)
+        assertEquals(listOf("https://x.dev/app.apk", "https://x.dev/a_b"), text.getLinkAnnotations(0, text.length).map { (it.item as LinkAnnotation.Url).url })
+    }
+
     @Test fun onlyWebLinksOpen() {
         val text = inlineMarkdown("[docs](https://x.dev \"Docs\") and [file](file:///etc/passwd)", Color.Gray, Color.Blue)
         assertEquals("docs and file", text.text)

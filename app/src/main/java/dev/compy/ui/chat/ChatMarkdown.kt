@@ -170,6 +170,35 @@ private fun webUrl(url: String): Boolean {
     return !uri.host.isNullOrBlank() && uri.userInfo == null
 }
 
+private fun linkStyles(color: Color) = TextLinkStyles(SpanStyle(color = color, textDecoration = TextDecoration.Underline))
+
+// Match before Markdown emphasis can consume underscores in a URL. Keep balanced
+// parentheses (wiki pages), IPv6 brackets, fragments and query parameters intact.
+private val bareWeb = Regex("""(?i)(?<![\p{L}\p{N}_/@])(?:https?://|www\.)[^\s<>"'`]+""")
+
+private fun AnnotatedString.Builder.appendWebLink(raw: String, color: Color) {
+    var label = raw.trimEnd('.', ',', ';', ':', '!', '?', '*', '”', '’', '。', '，')
+    for ((open, close) in listOf('(' to ')', '[' to ']', '{' to '}')) {
+        if (!label.endsWith(close)) continue
+        val extra = label.count { it == close } - label.count { it == open }
+        if (extra > 0) label = label.dropLast(minOf(extra, label.length - label.trimEnd(close).length))
+    }
+    val url = if (label.startsWith("www.", true)) "https://$label" else label
+    if (webUrl(url)) withLink(LinkAnnotation.Url(url, linkStyles(color))) { append(label) } else append(label)
+    append(raw.substring(label.length))
+}
+
+/** Preserve literal text in sent messages, code and tool output. */
+internal fun linkedText(text: String, color: Color): AnnotatedString = buildAnnotatedString {
+    var at = 0
+    for (match in bareWeb.findAll(text)) {
+        append(text.substring(at, match.range.first))
+        appendWebLink(match.value, color)
+        at = match.range.last + 1
+    }
+    append(text.substring(at))
+}
+
 /** A link can contain balanced parentheses, as many wiki URLs do. */
 private fun linkEnd(text: String, start: Int): Int {
     var depth = 1
@@ -193,6 +222,14 @@ internal fun inlineMarkdown(
     var i = 0
     while (i < text.length) {
         val c = text[i]
+        if (c == 'h' || c == 'H' || c == 'w' || c == 'W') {
+            val match = bareWeb.matchAt(text, i)
+            if (match != null) {
+                appendWebLink(match.value, linkColor)
+                i = match.range.last + 1
+                continue
+            }
+        }
         when {
             c == '\\' && i + 1 < text.length && text[i + 1] in "\\`*_[]|~!" -> {
                 append(text[i + 1])
@@ -202,7 +239,7 @@ internal fun inlineMarkdown(
             c == '`' -> {
                 val end = text.indexOf('`', i + 1)
                 if (end > i) {
-                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground)) { append(text.substring(i + 1, end)) }
+                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground)) { append(linkedText(text.substring(i + 1, end), linkColor)) }
                     i = end + 1
                     continue
                 }
@@ -223,7 +260,7 @@ internal fun inlineMarkdown(
                 val end = text.indexOf(c, i + 1)
                 // An underscore with more of the name after it, as in _private_var, isn't a closer.
                 if (end > i + 1 && !text[end - 1].isWhitespace() && (c == '*' || !insideWord(text, end + 1))) {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(text.substring(i + 1, end)) }
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(linkedText(text.substring(i + 1, end), linkColor)) }
                     i = end + 1
                     continue
                 }
@@ -238,11 +275,11 @@ internal fun inlineMarkdown(
                 if (end > close) {
                     val label = text.substring(start, close)
                     val url = text.substring(close + 2, end).trim().substringBefore(' ')
-                    val styles = TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
+                    val styles = linkStyles(linkColor)
                     when {
                         // Remote image URLs are never requested or opened, even on tap.
                         image -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(label.ifBlank { "Image" }) }
-                        webUrl(url) -> withLink(LinkAnnotation.Url(url, styles)) { append(label) }
+                        webUrl(url) -> withLink(LinkAnnotation.Url(url, styles)) { append(inlineMarkdown(label, codeBackground, linkColor).text) }
                         else -> {
                             val action = localLink?.invoke(url)
                             if (action == null) append(label)
@@ -318,7 +355,7 @@ internal fun MarkdownText(source: String, color: Color, modifier: Modifier = Mod
                     val text = if (block is MdBlock.Code) block.text else (block as MdBlock.Table).aligned()
                     val styled = if (block is MdBlock.Code && block.language.lowercase() in listOf("diff", "patch")) {
                         diffLines(text, scheme.primary.copy(alpha = 0.16f), scheme.error.copy(alpha = 0.16f))
-                    } else AnnotatedString(text)
+                    } else linkedText(text, scheme.primary)
                     Text(
                         highlightMatch(styled, highlight),
                         Modifier

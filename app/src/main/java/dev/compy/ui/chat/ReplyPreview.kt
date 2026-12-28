@@ -26,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.compy.ui.common.Motion
@@ -43,7 +42,7 @@ internal fun SentReplyText(text: String, highlight: String) {
     if (reply != null) QuoteRow(reply.quote, highlight = highlight)
     val body = reply?.body ?: text
     if (body.isNotEmpty()) Text(
-        highlightMatch(AnnotatedString(body), highlight),
+        highlightMatch(linkedText(body, MaterialTheme.colorScheme.primary), highlight),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onPrimaryContainer,
     )
@@ -66,7 +65,7 @@ private fun QuoteRow(quote: String, modifier: Modifier = Modifier, highlight: St
         Column(Modifier.weight(1f, fill = onCancel != null).padding(vertical = 7.dp, horizontal = 4.dp)) {
             if (onCancel != null) Text("Replying to", style = MaterialTheme.typography.labelMedium, color = scheme.primary)
             Text(
-                highlightMatch(AnnotatedString(quote), highlight),
+                highlightMatch(linkedText(quote, scheme.primary), highlight),
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurface,
                 maxLines = if (expanded || (highlight.isNotBlank() && quote.contains(highlight, ignoreCase = true))) Int.MAX_VALUE else 2,
