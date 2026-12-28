@@ -59,6 +59,10 @@ class TranscriptFeed(
         val agent: String? = null,
         val entries: List<ChatEntry> = emptyList(),
         val hasOlder: Boolean = false,
+        /** Bytes remain beyond the last complete record, possibly a write in progress. */
+        val pendingTail: Boolean = false,
+        /** A helper update can recover missing history. Don't overwrite a complete snapshot yet. */
+        val historyBlocked: Boolean = false,
         /** Older messages exist but cannot fit in the feed. */
         val trimmed: Boolean = false,
         /** The version of the host's compy.lua, from its last answer. */
@@ -67,7 +71,7 @@ class TranscriptFeed(
         /** The host's compy.lua is older than the app's, though it reads this agent. */
         val canUpdateHost: Boolean get() = hostVersion != null && hostVersion < COMPY_LUA_VERSION
         /** A search or a saved copy can only cover part of this conversation. */
-        val partial: Boolean get() = hasOlder || trimmed
+        val partial: Boolean get() = hasOlder || trimmed || pendingTail
     }
 
     private val _state = MutableStateFlow(State())
@@ -82,6 +86,7 @@ class TranscriptFeed(
     private var raw: List<ChatEntry> = emptyList()
     /** True once the oldest entries were dropped to stay within [MAX_ENTRIES], so [start] no longer says where they begin. */
     private var trimmed = false
+    private var pendingTail = false
     private var requiredHistoryVersion = 0
 
     private val imageBytes = object : android.util.LruCache<String, ByteArray>(IMAGE_CACHE_BYTES) {
@@ -149,14 +154,19 @@ class TranscriptFeed(
         nudges.trySend(Unit)
     }
 
-    private suspend fun poll(reopening: Boolean = false) = lock.withLock {
+    private suspend fun poll(reopening: Boolean = false, expected: Conversation? = null) = lock.withLock {
+        if (expected != null && conversation !== expected) return@withLock
         // Preserve pagination privately, but never show cached messages on a failed reopen.
         if (reopening) _state.value = State()
         // Twice at most: a read that finds a new session starts over from the newest lines.
         repeat(2) {
             val result = validate(fetch(after = if (conversation != null) stop else null)) ?: return@withLock
             val next = result.conversationFor(blockId) ?: return@withLock unverified()
-            val chunkStart = result["start"].long() ?: 0L
+            val chunkStart = result["start"].long()
+            val chunkStop = result["stop"].long()
+            val size = result["size"].long()
+            if (chunkStart == null || chunkStop == null || chunkStart < 0 || chunkStop < chunkStart ||
+                (size != null && chunkStop > size)) return@withLock unverified()
             // A new session (after /clear), or a transcript that shrank.
             if (conversation != null && (next != conversation || chunkStart != stop)) {
                 reset()
@@ -172,10 +182,14 @@ class TranscriptFeed(
                 conversation = next
                 start = chunkStart
             }
-            stop = result["stop"].long() ?: stop
+            stop = chunkStop
+            pendingTail = size != null && stop < size
+            // Catch up promptly after a burst, but don't spin on an unfinished last line.
+            if (!fresh && pendingTail && stop > chunkStart) nudge()
             val entries = parse(result, chunkStart)
             val versionChanged = state.value.hostVersion != result["version"].int()
-            if (!fresh && entries.isEmpty() && state.value.status == Status.Live && !versionChanged) return@withLock
+            if (!fresh && entries.isEmpty() && state.value.status == Status.Live && !versionChanged &&
+                state.value.pendingTail == pendingTail) return@withLock
             val all = if (fresh) entries else raw + entries
             if (all.size > MAX_ENTRIES) trimmed = true
             raw = all.takeLast(MAX_ENTRIES)
@@ -198,7 +212,7 @@ class TranscriptFeed(
             val required = requiredVersion(response.exceptionOrNull())
             if (required > (state.value.hostVersion ?: 0)) {
                 requiredHistoryVersion = required
-                _state.update { it.copy(hasOlder = false, trimmed = true) }
+                _state.update { it.copy(hasOlder = false, trimmed = true, historyBlocked = true) }
                 return false
             }
             val result = validate(response) ?: return false
@@ -232,7 +246,15 @@ class TranscriptFeed(
     suspend fun readAll(maxReads: Int = MAX_READS): State {
         poll()
         val expected = state.value.conversation
-        repeat(maxReads) { if (!state.value.hasOlder || !loadOlder(expected)) return _state.value }
+        repeat(maxReads) {
+            val current = state.value
+            if (current.status != Status.Live || current.conversation !== expected) return current
+            if (current.pendingTail) {
+                val before = lock.withLock { stop }
+                poll(expected = expected)
+                if (lock.withLock { stop == before }) return state.value
+            } else if (!current.hasOlder || !loadOlder(expected)) return state.value
+        }
         return _state.value
     }
 
@@ -244,6 +266,7 @@ class TranscriptFeed(
         stop = 0
         raw = emptyList()
         trimmed = false
+        pendingTail = false
         requiredHistoryVersion = 0
     }
 
@@ -260,7 +283,8 @@ class TranscriptFeed(
         if (version != null && version >= requiredHistoryVersion) requiredHistoryVersion = 0
         val partial = trimmed || requiredHistoryVersion > 0
         _state.value = State(status = Status.Live, conversation = conversation, agent = conversation?.agent,
-            hostVersion = version, entries = joinResults(raw), hasOlder = start > 0 && !partial, trimmed = partial)
+            hostVersion = version, entries = joinResults(raw), hasOlder = start > 0 && !partial, trimmed = partial,
+            pendingTail = pendingTail, historyBlocked = requiredHistoryVersion > 0)
     }
 
     private fun unverified() {
@@ -284,7 +308,10 @@ class TranscriptFeed(
             return failed(e.message ?: "Couldn't read the conversation")
         }
         if (result == null) return failed("The host sent no conversation")
-        if ((result["version"].int() ?: 0) < VERIFIED_VERSION) {
+        val version = result["version"].int() ?: 0
+        // Older helpers returned a bare path plus '#' for an unreadable header.
+        // An update can recover the ID; never treat that path as proof of identity.
+        if (version < VERIFIED_VERSION || (version < 7 && result["session"].str()?.endsWith('#') == true)) {
             reset()
             _state.value = State(status = Status.Outdated)
             return null
@@ -329,6 +356,6 @@ class TranscriptFeed(
 internal fun JsonObject.conversationFor(blockId: String): TranscriptFeed.Conversation? {
     if ((this["version"].int() ?: 0) < TranscriptFeed.VERIFIED_VERSION || this["block_id"].str() != blockId) return null
     val agent = this["agent"].str()?.takeIf { it.isNotBlank() } ?: return null
-    val id = this["session"].str()?.takeIf { it.isNotBlank() } ?: return null
+    val id = this["session"].str()?.takeIf { it.substringAfterLast('#').isNotBlank() } ?: return null
     return TranscriptFeed.Conversation(agent, id)
 }

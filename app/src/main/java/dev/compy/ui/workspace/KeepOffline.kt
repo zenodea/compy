@@ -42,7 +42,7 @@ private fun TranscriptFeed.Conversation.key() = offlineKey(agent, id)
 
 // A bounded read can leave pages at either end. Retry before replacing the last good copy.
 internal fun TranscriptFeed.State.canRefreshOffline(previous: TranscriptFeed.State?) =
-    this !== previous && entries.isNotEmpty() && !hasOlder && !pendingTail
+    this !== previous && entries.isNotEmpty() && !hasOlder && !pendingTail && !historyBlocked
 
 /** The saved index, rather than transient button state, owns the switch across restarts. */
 internal class KeepOffline(private val controller: WorkspaceController) {

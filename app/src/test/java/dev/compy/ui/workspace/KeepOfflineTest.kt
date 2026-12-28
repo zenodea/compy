@@ -16,6 +16,7 @@ class KeepOfflineTest {
         )
         assertFalse(chat.copy(hasOlder = true).canRefreshOffline(null))
         assertFalse(chat.copy(pendingTail = true).canRefreshOffline(null))
+        assertFalse(chat.copy(trimmed = true, historyBlocked = true).canRefreshOffline(null))
         assertFalse(chat.copy(entries = emptyList()).canRefreshOffline(null))
         assertFalse(chat.canRefreshOffline(chat))
         assertTrue(chat.copy(trimmed = true).canRefreshOffline(chat))

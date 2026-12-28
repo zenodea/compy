@@ -1582,6 +1582,7 @@ class ServerConnection(
      * longer has it. Throws [RexError] with code `not_found` when the host's compy.lua predates images.
      */
     suspend fun readTranscriptImage(sessionId: String, blockId: String, image: ChatImage, expected: TranscriptFeed.Conversation): ByteArray? {
+        if (image.bytes !in 1..MAX_IMAGE_BASE64 || image.index < 1 || image.offset < 0) return null
         val base64 = StringBuilder()
         while (true) {
             val part = transcriptAction(sessionId, blockId, IMAGE_ACTION, buildJsonObject {
@@ -1590,10 +1591,9 @@ class ServerConnection(
                 put("from", base64.length)
             }, timeoutMs = 30_000) ?: return null
             if (part["available"].bool() != true || part.conversationFor(blockId) != expected) return null
-            val data = part["data"].str().orEmpty()
+            val data = imagePart(part, image.bytes, base64.length) ?: return null
             base64.append(data)
-            if (part["done"].bool() == true || data.isEmpty()) break
-            if (base64.length > MAX_IMAGE_BASE64) return null
+            if (base64.length == image.bytes) break
         }
         return runCatching { android.util.Base64.decode(base64.toString(), android.util.Base64.DEFAULT) }.getOrNull()
     }
@@ -1757,6 +1757,13 @@ class ServerConnection(
         private const val UPLOAD_API_REVISION = 11
         /** What a side connection asks for at least: the newest revision Compy has used methods of. */
         private const val SIDE_API_REVISION = 20
-        /** The most of a file read whole into memory for a preview. */
     }
+}
+
+/** Reject stale, repeated or truncated chunks before decoding a partial image. */
+internal fun imagePart(part: JsonObject, bytes: Int, from: Int): String? {
+    if (part["from"].int() != from || part["bytes"].int() != bytes) return null
+    val data = part["data"].str() ?: return null
+    if (data.isEmpty() || data.length > bytes - from) return null
+    return data.takeIf { part["done"].bool() == (from + data.length == bytes) }
 }

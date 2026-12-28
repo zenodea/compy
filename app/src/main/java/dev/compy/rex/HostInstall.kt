@@ -19,6 +19,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import dev.compy.rex.files.detail
+import dev.compy.rex.agent.TranscriptFeed
 
 /**
  * Sets the computer running Rex up for agent chat with one tap: it runs [hostInstallScript] there
@@ -156,11 +157,11 @@ class HostInstall(
     private suspend fun verify(sessionId: String, blockId: String): String? {
         repeat(VERIFY_TRIES) {
             try {
-                val reply = connection.readTranscript(sessionId, blockId)
-                if (reply != null && reply["block_id"].str() == blockId &&
-                    (reply["version"].int() ?: 0) >= dev.compy.rex.agent.TranscriptFeed.VERIFIED_VERSION) return null
-            } catch (e: RexError) {
-                if (e.code != "not_found") return null
+                // Probe an empty page. Reading real history can itself fail on an old helper.
+                val reply = connection.readTranscript(sessionId, blockId, before = 0L)
+                if (installed(reply, blockId)) return null
+            } catch (_: RexError) {
+                // An action error during reload is not evidence that the update succeeded.
             }
             delay(VERIFY_GAP_MS)
         }
@@ -177,6 +178,10 @@ class HostInstall(
         private const val TERMINAL = "com.superlogical.terminal"
         private const val POLL_MS = 300L
         private const val TOTAL_MS = 45_000L
+        internal fun installed(reply: JsonObject?, blockId: String): Boolean =
+            reply != null && reply["block_id"].str() == blockId &&
+                (reply["version"].int() ?: 0) >= TranscriptFeed.COMPY_LUA_VERSION
+
         private const val VERIFY_TRIES = 8
         private const val VERIFY_GAP_MS = 500L
         private const val MAX_OUTPUT = 8_000

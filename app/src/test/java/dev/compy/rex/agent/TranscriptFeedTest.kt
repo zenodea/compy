@@ -1,6 +1,7 @@
 package dev.compy.rex.agent
 
 import dev.compy.rex.RexError
+import dev.compy.rex.imagePart
 import dev.compy.rex.ServerConfig
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -47,6 +48,8 @@ class TranscriptFeedTest {
 
     @Test fun wrongPaneBlankSessionAndOldHelpersCannotSupplyChats() = runBlocking {
         for (wrong in listOf(page(0, 10, "other", block = "neighbor"), page(0, 10, "other", session = ""),
+            page(0, 10, "other", version = 6, session = "/folder/chat.jsonl#"),
+            page(0, 10, "other", version = 7, session = "/folder/chat.jsonl#"),
             page(0, 10, "other", version = 4))) {
             val state = feed { _, _ -> wrong }.readAll()
             assertTrue(state.entries.isEmpty())
@@ -130,6 +133,45 @@ class TranscriptFeedTest {
         assertFalse(recovered.canUpdateHost)
         assertFalse(recovered.partial)
         assertEquals(listOf("photo", "newest", "live"), recovered.entries.map { (it as ChatEntry.User).text })
+    }
+
+    @Test fun cachedOfflineReadDrainsNewerPagesAndDoesNotSpinOnAnUnfinishedRecord() = runBlocking {
+        var reads = 0
+        val feed = feed { after, _ ->
+            reads++
+            val chunk = when (after) {
+                null -> page(0, 10, "first")
+                10L -> page(10, 20, "middle")
+                20L -> page(20, 30, "latest")
+                else -> page(30, 30)
+            }
+            JsonObject(chunk + ("size" to JsonPrimitive(if (after == null) 10 else 31)))
+        }
+        assertFalse(feed.readAll().partial)
+        val all = feed.readAll()
+        assertEquals(listOf("first", "middle", "latest"), all.entries.map { (it as ChatEntry.User).text })
+        assertTrue(all.pendingTail)
+        assertTrue(all.partial)
+        assertEquals(4, reads)
+    }
+
+    @Test fun imageChunksMustMatchTheirOffsetTotalAndLastFlag() {
+        fun chunk(offset: Int, done: Boolean) = buildJsonObject {
+            put("bytes", 8); put("from", offset); put("done", done); put("data", "AAAA")
+        }
+        assertEquals("AAAA", imagePart(chunk(0, false), 8, 0))
+        assertEquals("AAAA", imagePart(chunk(4, true), 8, 4))
+        assertEquals(null, imagePart(chunk(0, false), 8, 4))
+        assertEquals(null, imagePart(chunk(4, true), 10, 4))
+        assertEquals(null, imagePart(chunk(0, true), 8, 0))
+        assertEquals(null, imagePart(chunk(6, true), 8, 6))
+    }
+
+    @Test fun malformedRangeCannotConfirmASend() = runBlocking {
+        val feed = feed { after, _ -> if (after == null) page(0, 10, "first") else page(10, 9) }
+        val previous = feed.readAll().conversation!!
+        assertTrue(runCatching { feed.verify(previous) }.exceptionOrNull() is RexError)
+        assertTrue(feed.state.value.entries.isEmpty())
     }
 
     @Test fun oversizedControlPageResumesAfterHelperUpdate() = runBlocking {

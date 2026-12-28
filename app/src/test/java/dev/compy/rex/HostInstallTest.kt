@@ -1,5 +1,7 @@
 package dev.compy.rex
 
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
@@ -16,6 +18,16 @@ import dev.compy.rex.agent.TranscriptFeed
 class HostInstallTest {
     private val lua = File("../rex/compy.lua").readBytes()
     private val script = hostInstallScript(lua)
+
+    @Test fun setupRequiresTheBundledVersionOnTheRequestedPane() {
+        fun reply(version: Int) = buildJsonObject { put("block_id", "here"); put("version", version) }
+        val current = TranscriptFeed.COMPY_LUA_VERSION
+        assertFalse(HostInstall.installed(null, "here"))
+        assertFalse(HostInstall.installed(reply(current - 1), "here"))
+        assertFalse(HostInstall.installed(reply(current), "other"))
+        assertTrue(HostInstall.installed(reply(current), "here"))
+        assertTrue(HostInstall.installed(reply(current + 1), "here"))
+    }
 
     private class Host(rexExit: Int = 0) {
         val home: File = Files.createTempDirectory("compy-install").toFile()
@@ -177,7 +189,7 @@ class HostInstallTest {
             4 to "00738ef5363ae95504769070ccf15c74bbee3eea0f5d842fd0d88214a38206bf",
             5 to "069dd417bfcb3460d4f8a81f51bbc817ae03fed4ad259f9bf108aae6c447ad0f",
             6 to "58b3d4ec5ccefe4d9bdfe749e1d53194265eb004fac973bb0d61a9d8b1a95fa5",
-            7 to "33238defa128ebfce808297fafc0ee2a482bfa0a17b6c1b59514d190978e33df",
+            7 to "d1d5c79482ba90a53d628950f70f09be82acfb60e2dabf7949f2fc0d12fb0329",
         )
     }
 }
