@@ -39,6 +39,16 @@ class AgentTranscriptTest {
         assertEquals(ToolResult(ok = true, output = "a\nb"), tool.result)
     }
 
+    @Test fun onlyMatchesAnOutstandingCallWithANonblankId() {
+        fun tool(key: String, id: String) = ChatEntry.Tool(key, id, "read", "", null)
+        fun result(key: String, id: String) = ResultEntry(key, id, ToolResult(true, key))
+        val entries = joinResults(listOf(
+            result("orphan", "a"), tool("first", "a"), tool("malformed", ""), result("bad", ""),
+            tool("second", "b"), result("one", "b"), tool("third", "b"), result("two", "b"),
+        ))
+        assertEquals(listOf(null, null, "one", "two"), entries.map { (it as ChatEntry.Tool).result?.output })
+    }
+
     @Test fun dropsResultsWhoseCallWasNotRead() {
         assertTrue(parse("""{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"old","content":"x"}]}}""").isEmpty())
     }
@@ -152,6 +162,34 @@ class CodexTranscriptTest {
     }
 
     @Test
+    fun joinsCodexPairsInTranscriptOrderEvenWhenBackfilling() {
+        val parser = CodexTranscriptParser()
+        val reply = response("""{"type":"message","role":"assistant","content":"Done"}""")
+        val message = item("""{"type":"AgentMessage","content":"Done"}""")
+        val newer = parser.parse(reply, "3") + parser.parse(item("""{"type":"ContextCompaction"}"""), "4")
+        val older = parser.parse("""{"type":"compacted"}""", "1") + parser.parse(message, "2")
+        val live = parser.parse(item("""{"type":"UserMessage","content":"Again"}"""), "5") + parser.parse(reply, "6")
+        assertEquals(listOf("1", "2", "4", "5", "6"), joinResults(older + newer + live).map { it.key })
+    }
+
+    @Test
+    fun doesNotDeduplicateAcrossTurnsOrConflictingIds() {
+        val entries = read(
+            item("""{"type":"AgentMessage","id":"first","content":"Done"}"""),
+            response("""{"type":"message","id":"second","role":"assistant","content":"Done"}"""),
+            item("""{"type":"UserMessage","content":"Again"}"""),
+            item("""{"type":"AgentMessage","content":"Done"}"""),
+        )
+        assertEquals(listOf("Done", "Done", "Again", "Done"), entries.map { it.searchText() })
+    }
+
+    @Test
+    fun omittedCompactionAloneStillMarksTheBoundary() {
+        val entries = read("""{"type":"compy-omitted","was":"compacted"}""")
+        assertEquals(listOf(ChatEntry.Notice("k0", ChatEntry.Notice.COMPACTED)), entries)
+    }
+
+    @Test
     fun showsACommandWithItsOutput() {
         val entries = read(
             // The wrapper every command goes through is left out; the command itself is an item.
@@ -166,6 +204,17 @@ class CodexTranscriptTest {
         assertEquals("ls -la", first.summary)
         assertEquals(ToolResult(true, "total 0"), first.result)
         assertEquals(false, (entries[1] as ChatEntry.Tool).result?.ok)
+    }
+
+    @Test
+    fun keepsExitStatusWithoutOutputAndDistinguishesShellArguments() {
+        val entries = read(
+            item("""{"type":"CommandExecution","command":["bash","-c","exit 1","arg"],"exit_code":1}"""),
+            item("""{"type":"CommandExecution","command":["bad"],"status":"failed","aggregated_output":"error"}"""),
+            item("""{"type":"CommandExecution","command":["sleep","1"]}"""),
+        ).filterIsInstance<ChatEntry.Tool>()
+        assertEquals("exit 1", entries.first().summary)
+        assertEquals(listOf(ToolResult(false, ""), ToolResult(false, "error"), null), entries.map { it.result })
     }
 
     @Test
@@ -283,6 +332,15 @@ class PiTranscriptTest {
         assertEquals("bash", tool.name)
         assertEquals("ls", tool.summary)
         assertEquals(ToolResult(true, "a.txt"), tool.result)
+    }
+
+    @Test
+    fun keepsStringToolOutputAndSkipsMalformedBlocks() {
+        val entries = read(
+            """{"type":"message","message":{"role":"assistant","content":[null,0,{"type":"toolCall","id":"a","name":"bash"}]}}""",
+            """{"type":"message","message":{"role":"toolResult","toolCallId":"a","content":"failed","isError":true}}""",
+        )
+        assertEquals(ToolResult(false, "failed"), (entries.single() as ChatEntry.Tool).result)
     }
 
     @Test

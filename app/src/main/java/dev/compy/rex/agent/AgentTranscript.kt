@@ -2,6 +2,7 @@ package dev.compy.rex.agent
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -33,7 +34,14 @@ sealed interface ChatEntry {
     ) : ChatEntry
 
     @Serializable @SerialName("assistant")
-    data class Assistant(override val key: String, val text: String, val commentary: Boolean = false) : ChatEntry
+    data class Assistant(
+        override val key: String,
+        val text: String,
+        val commentary: Boolean = false,
+        // Pair Codex's two records only after pages are in chronological order.
+        @Transient internal val codexSource: String? = null,
+        @Transient internal val codexId: String? = null,
+    ) : ChatEntry
 
     @Serializable @SerialName("thinking")
     data class Thinking(override val key: String, val text: String) : ChatEntry
@@ -261,46 +269,48 @@ data class ResultEntry(override val key: String, val callId: String, val result:
 
 /** Puts results on their calls, keeping the order the agent wrote the calls in. */
 fun joinResults(entries: List<ChatEntry>): List<ChatEntry> {
-    val results = entries.filterIsInstance<ResultEntry>().associateBy { it.callId }
+    val pending = mutableMapOf<String, Int>()
+    val codexIds = mutableSetOf<String>()
+    var previous: ChatEntry.Assistant? = null
     return buildList {
-        for (e in entries) when (e) {
-            is ChatEntry.Tool -> add(results[e.callId]?.let { e.copy(result = it.result) } ?: e)
-            is ResultEntry -> Unit
-            // Stopping several parallel tools produces one interruption per tool.
-            is ChatEntry.Notice -> if (e.text != ChatEntry.Notice.INTERRUPTED || (lastOrNull() as? ChatEntry.Notice)?.text != e.text) add(e)
-            else -> add(e)
+        for (e in entries) {
+            if (e !is ChatEntry.Assistant) previous = null
+            when (e) {
+                is ChatEntry.Tool -> {
+                    if (e.callId.isNotBlank() && e.result == null) pending[e.callId] = size
+                    add(e)
+                }
+                is ResultEntry -> pending.remove(e.callId)?.let { i ->
+                    this[i] = (this[i] as ChatEntry.Tool).copy(result = e.result)
+                }
+                is ChatEntry.User -> {
+                    codexIds.clear()
+                    add(e)
+                }
+                is ChatEntry.Assistant -> {
+                    val last = previous
+                    val byId = e.codexId != null && !codexIds.add(e.codexId)
+                    // Without both ids, only adjacent records from opposite sources can be a pair.
+                    val byText = last != null && e.codexSource != null && last.codexSource != e.codexSource &&
+                        (last.codexId == null || e.codexId == null) && last.text == e.text
+                    if (byId || byText) {
+                        previous = null
+                    } else if (e.codexSource != null) {
+                        previous = e
+                        add(e.copy(codexSource = null, codexId = null))
+                    } else {
+                        previous = null
+                        add(e)
+                    }
+                }
+                // Parallel stops and Codex compactions can each produce several records.
+                is ChatEntry.Notice -> {
+                    val repeatable = e.text == ChatEntry.Notice.INTERRUPTED || e.text == ChatEntry.Notice.COMPACTED
+                    if (!repeatable || (lastOrNull() as? ChatEntry.Notice)?.text != e.text) add(e)
+                }
+                else -> add(e)
+            }
         }
-    }
-}
-
-/**
- * Tells the second record of a message from the first. Codex writes what the agent says twice,
- * once as a finished item and once as the model's own record, one right after the other. The
- * second is known by carrying the first one's id, or by saying the same thing through the other
- * of the two records. The same words said again later are a new message, and are shown.
- */
-private class Twice(private val limit: Int = 64) {
-    private val ids = ArrayDeque<String>()
-    private var lastText: String? = null
-    private var lastSource: String? = null
-
-    /** True when this record is the second of a pair, and so not to be shown again. */
-    fun second(id: String?, text: String, source: String): Boolean {
-        val byId = id != null && id in ids
-        val byText = text == lastText && source != lastSource
-        if (byId || byText) {
-            // The pair is complete. The same words from here on are someone saying them again.
-            lastText = null
-            lastSource = null
-            return true
-        }
-        if (id != null) {
-            ids.addLast(id)
-            if (ids.size > limit) ids.removeFirst()
-        }
-        lastText = text
-        lastSource = source
-        return false
     }
 }
 
@@ -312,35 +322,21 @@ private class Twice(private val limit: Int = 64) {
  * arrives both ways is shown once.
  */
 class CodexTranscriptParser : TranscriptParser {
-    private val said = Twice()
-    private var lastNotice: String? = null
-
     override fun parse(line: String, key: String): List<ChatEntry> {
         val record = runCatching { lenient.parseToJsonElement(line) }.getOrNull().obj() ?: return emptyList()
-        val entries = when (record["type"].str()) {
-            // A compaction is one very long record; the item that goes with it says it happened.
-            "compy-omitted" -> if (record["was"].str() == "compacted") emptyList() else listOf(ChatEntry.Notice(key, ChatEntry.Notice.OMITTED))
+        return when (record["type"].str()) {
+            "compacted" -> listOf(ChatEntry.Notice(key, ChatEntry.Notice.COMPACTED))
+            "compy-omitted" -> listOf(ChatEntry.Notice(key, if (record["was"].str() == "compacted") ChatEntry.Notice.COMPACTED else ChatEntry.Notice.OMITTED))
             "event_msg" -> event(record["payload"].obj() ?: return emptyList(), key)
             "response_item" -> response(record["payload"].obj() ?: return emptyList(), key)
             else -> emptyList()
-        }
-        // Compacting is recorded in more than one way, one after the other.
-        return entries.filter { e ->
-            if (e !is ChatEntry.Notice) {
-                lastNotice = null
-                true
-            } else {
-                val repeated = e.text == lastNotice
-                lastNotice = e.text
-                !repeated
-            }
         }
     }
 
     private fun assistant(text: String?, id: String?, source: String, key: String, phase: String?): List<ChatEntry> {
         val shown = text?.trim().orEmpty()
-        if (shown.isEmpty() || said.second(id, shown, source)) return emptyList()
-        return listOf(ChatEntry.Assistant(key, clipText(shown), commentary = phase == "commentary"))
+        if (shown.isEmpty()) return emptyList()
+        return listOf(ChatEntry.Assistant(key, clipText(shown), phase == "commentary", source, id?.takeIf { it.isNotBlank() }))
     }
 
     private fun user(text: String?, key: String): List<ChatEntry> {
@@ -356,6 +352,7 @@ class CodexTranscriptParser : TranscriptParser {
         "agent_message" -> assistant(payload["message"].str(), null, "item", key, payload["phase"].str())
         "agent_reasoning" -> payload["text"].str()?.trim()?.takeIf { it.isNotEmpty() }?.let { listOf(ChatEntry.Thinking(key, clipText(it))) }.orEmpty()
         "turn_aborted" -> listOf(ChatEntry.Notice(key, ChatEntry.Notice.INTERRUPTED))
+        "context_compacted" -> listOf(ChatEntry.Notice(key, ChatEntry.Notice.COMPACTED))
         else -> emptyList()
     }
 
@@ -368,14 +365,15 @@ class CodexTranscriptParser : TranscriptParser {
                 ?.let { listOf(ChatEntry.Thinking(key, clipText(it))) }.orEmpty()
             "CommandExecution" -> {
                 val words = item["command"].arr().orEmpty().mapNotNull { it.str() }
-                // A command run through a shell is the last word; the words before only start the shell.
-                val command = if (words.size >= 3 && words[1].startsWith("-") && words[1].endsWith("c")) words.last() else words.joinToString(" ")
+                // Shell arguments after the script are positional parameters, not the command.
+                val command = if (words.size >= 3 && words[1].startsWith("-") && words[1].endsWith("c")) words[2] else words.joinToString(" ")
                 val status = item["exit_code"].int()
+                val output = item["aggregated_output"].str()
+                val failed = item["status"].str() == "failed" || (status != null && status != 0)
                 listOf(
                     ChatEntry.Tool(
                         key, id, "Shell", firstLineOf(command), command.takeIf { it.trim() != firstLineOf(command) }?.let { clipText(it, INPUT_LIMIT) },
-                        // A command still running has no exit code yet.
-                        item["aggregated_output"].str()?.let { ToolResult(ok = status == null || status == 0, output = clipOutput(it)) },
+                        if (failed || status != null || output != null) ToolResult(!failed, clipOutput(output.orEmpty())) else null,
                     ),
                 )
             }
@@ -467,7 +465,7 @@ class PiTranscriptParser(private val rip: Boolean = false) : TranscriptParser {
 
     private fun message(message: JsonObject, key: String): List<ChatEntry> = when (message["role"].str()) {
         "user" -> {
-            val text = contentText(message["content"].str()?.let(::JsonPrimitive) ?: textBlocks(message["content"])).trim()
+            val text = contentText(textBlocks(message["content"])).trim()
             val images = contentImages(message["content"])
             if (text.isEmpty() && images.isEmpty()) emptyList() else listOf(ChatEntry.User(key, clipText(text), images))
         }
@@ -501,7 +499,7 @@ class PiTranscriptParser(private val rip: Boolean = false) : TranscriptParser {
 
     /** Only the text blocks, since an image block has no text of its own. */
     private fun textBlocks(content: JsonElement?): JsonElement =
-        JsonArray(content.arr().orEmpty().filter { it.obj()?.get("type").str() == "text" })
+        if (content is JsonPrimitive) content else JsonArray(content.arr().orEmpty().filter { it.obj()?.get("type").str() == "text" })
 }
 
 private val chatJson = Json { ignoreUnknownKeys = true }
