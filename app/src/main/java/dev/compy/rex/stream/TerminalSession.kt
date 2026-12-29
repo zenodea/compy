@@ -172,6 +172,9 @@ class TerminalSession(
     }
 
     override val themeColors: TerminalColors? get() = localTheme ?: theme ?: hostFallback()
+    // Chat renders this same pane and must follow per-terminal changes, not just the host default.
+    private val appliedColors = kotlinx.coroutines.flow.MutableStateFlow<TerminalColors?>(null)
+    val paneColors: kotlinx.coroutines.flow.StateFlow<TerminalColors?> = appliedColors
 
     /** Applies the colors chosen in Compy, or null to follow what the server says. */
     fun setLocalTheme(colors: TerminalColors?) {
@@ -187,9 +190,9 @@ class TerminalSession(
     }
 
     private fun applyColors() {
-        val t = terminal ?: return
-        val c = localTheme ?: theme ?: hostFallback()
-        t.setColors(c?.foreground ?: 0, c?.background ?: 0, c?.cursor ?: 0, c?.palette)
+        val c = themeColors
+        appliedColors.value = c
+        terminal?.setColors(c?.foreground ?: 0, c?.background ?: 0, c?.cursor ?: 0, c?.palette)
     }
 
     @Synchronized

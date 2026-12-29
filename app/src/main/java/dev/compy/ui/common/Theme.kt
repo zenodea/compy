@@ -178,7 +178,7 @@ private fun onColor(c: Color) = if (c.luminance() > 0.45f) Color(0xFF101010) els
  * Builds the app's colors from a terminal's. The canvas sits just outside the terminal's own
  * background, so panes read as floating cards, and accents come from the terminal's palette.
  */
-internal fun schemeFromTerminal(c: TerminalColors, amoled: Boolean = false): ColorScheme {
+internal fun schemeFromTerminal(c: TerminalColors, amoled: Boolean = false, pane: Boolean = false): ColorScheme {
     val bg = if (c.background != 0) Color(c.background) else Color.Black
     val fg = if (c.foreground != 0) Color(c.foreground) else if (bg.luminance() > 0.5f) Color(0xFF1C1C1C) else Color(0xFFE6E6E6)
     val dark = when (c.scheme) {
@@ -188,6 +188,7 @@ internal fun schemeFromTerminal(c: TerminalColors, amoled: Boolean = false): Col
     }
     val palette = c.palette ?: TerminalColors.BUILTIN_PALETTE
     val canvas = when {
+        pane -> bg // Only the surrounding app chrome gets a shaded or OLED canvas.
         dark && amoled -> Color.Black
         dark -> lerp(bg, Color.Black, 0.4f)
         else -> lerp(bg, Color.Black, 0.05f)

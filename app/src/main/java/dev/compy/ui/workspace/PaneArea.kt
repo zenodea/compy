@@ -58,7 +58,9 @@ import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,7 +90,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -108,6 +112,7 @@ import dev.compy.rex.BlockInfo
 import dev.compy.rex.FractionRect
 import dev.compy.rex.LayerView
 import dev.compy.rex.LayoutNode
+import dev.compy.rex.stream.TerminalColors
 import dev.compy.rex.stream.TerminalSession
 import dev.compy.rex.WindowView
 import dev.compy.rex.WindowType
@@ -127,6 +132,7 @@ import dev.compy.ui.common.Motion
 import dev.compy.ui.common.ProgramNames
 import dev.compy.ui.common.RoundButton
 import dev.compy.ui.common.TerminalThemes
+import dev.compy.ui.common.schemeFromTerminal
 import dev.compy.ui.common.motion
 
 /** How panes are drawn: rounded with gaps, or packed edge to edge with thin lines like tmux. */
@@ -1370,35 +1376,51 @@ fun TerminalPane(
                 }
             }
         }
-        val chatTop = if (chat) handle else 0.dp
-        // Chat and terminal swap with a fade-through: one goes, then the other comes, never both
-        // half seen at once.
-        AnimatedVisibility(chat, enter = chatSwap.targetContentEnter, exit = chatSwap.initialContentExit) {
-            ForwardingLinks(controller, blockId) {
-                AgentChat(
-                    controller,
-                    blockId,
-                    onShowTerminal = {
-                        haptics.toggle(false)
-                        app.setChatShown(blockId, false)
-                    },
-                    modifier = Modifier.fillMaxSize().padding(top = chatTop),
-                )
+        if (agent) {
+            val chatTop = if (chat) handle else 0.dp
+            val colors by session.paneColors.collectAsStateWithLifecycle()
+            val palette = remember(colors, emptyColor) {
+                schemeFromTerminal(colors ?: TerminalColors(0, emptyColor, 0, null), pane = true)
             }
-        }
-        if (agent && interactive) {
-            ChatToggle(
-                chat,
-                onClick = {
-                    // The terminal's keyboard would otherwise stay up over the chat.
-                    if (!chat) keyboard?.hide()
-                    haptics.toggle(!chat)
-                    app.setChatShown(blockId, !chat)
-                    // Selecting this pane isn't a tap on its terminal: don't open the keyboard.
-                    if (!focused) latestTap.value()
-                },
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = chatTop).padding(6.dp),
-            )
+            // Only the renderer changes. The parent owns the shape and the workspace focus ring.
+            MaterialTheme(colorScheme = palette) {
+                CompositionLocalProvider(LocalContentColor provides palette.onSurface) {
+                    AnimatedVisibility(chat, enter = chatSwap.targetContentEnter, exit = chatSwap.initialContentExit) {
+                        val focus = LocalFocusManager.current
+                        ForwardingLinks(controller, blockId) {
+                            AgentChat(
+                                controller,
+                                blockId,
+                                onShowTerminal = {
+                                    haptics.toggle(false)
+                                    app.setChatShown(blockId, false)
+                                },
+                                modifier = Modifier.fillMaxSize().background(palette.surface).padding(top = chatTop)
+                                    .pointerInput(blockId, interactive, chat) {
+                                        if (interactive && chat) awaitEachGesture {
+                                            // Observe without consuming: the same touch can scroll, open a link or edit.
+                                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                            if (controller.focusedBlockId != blockId) {
+                                                if (controller.chatInput != null) focus.clearFocus()
+                                                latestTap.value()
+                                            }
+                                        }
+                                    },
+                            )
+                        }
+                    }
+                    if (interactive) ChatToggle(
+                        chat,
+                        onClick = {
+                            if (!chat) keyboard?.hide()
+                            haptics.toggle(!chat)
+                            app.setChatShown(blockId, !chat)
+                            if (!focused) latestTap.value()
+                        },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(top = chatTop).padding(6.dp),
+                    )
+                }
+            }
         }
         CopyModeOverlay(controller, blockId, copying.takeIf { interactive && !chat }, Modifier.align(Alignment.BottomCenter).padding(8.dp))
         val showControls = focused && interactive && !chat && copying == null && !controller.editing
