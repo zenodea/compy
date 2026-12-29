@@ -1,0 +1,3 @@
+Switch between all sessions and a folder deck for one session at a time. Compy remembers your choice. Pinned windows are together at the top; tap Pinned for swipeable rows. Search looks across sessions in either view.
+
+Chat follows its terminal’s colors and keeps the selected pane border. Opening a conversation stays anchored to the newest messages while older history loads.
