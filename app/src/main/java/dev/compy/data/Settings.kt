@@ -133,6 +133,8 @@ data class Settings(
     /** Sessions shown one pane at a time, each filling the screen. Only Compy sees this. */
     val zoomedSessions: Set<String> = emptySet(),
     val activityMode: Boolean = false,
+    /** Browse one session at a time without changing the active Rex window. */
+    val folderMode: Boolean = false,
     val composerSendsEnter: Boolean = true,
     /** Stay connected in the background and notify when an agent needs attention. */
     val backgroundAlerts: Boolean = true,

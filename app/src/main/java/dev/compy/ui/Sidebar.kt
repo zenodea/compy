@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.shape.CircleShape
@@ -50,6 +51,8 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.LinkOff
@@ -75,6 +78,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -175,22 +179,20 @@ fun Sidebar(
     var creating by rememberSaveable { mutableStateOf(false) }
     var goTo by rememberSaveable { mutableStateOf(false) }
     var picking by remember { mutableStateOf<WindowKey?>(null) }
+    // Browsing a folder must not change the workspace or send a focus request to Rex.
+    var browsed by remember(selection) { mutableStateOf<Selection?>(null) }
+    var pinsExpanded by rememberSaveable { mutableStateOf(false) }
     val list = rememberLazyListState()
+    val mode = Triple(settings.folderMode, searching, settings.activityMode)
+    var previousMode by remember { mutableStateOf(mode) }
+    SideEffect {
+        if (mode != previousMode) {
+            previousMode = mode
+            list.requestScrollToItem(0)
+        }
+    }
     val scheme = MaterialTheme.colorScheme
     if (goTo) GoToAnything(app, onClose = { goTo = false })
-    if (creating) {
-        NewSessionDialog(
-            servers = connections.values.toList(),
-            preferred = selection?.serverId,
-            onDismiss = { creating = false },
-            onCreated = { connection, id ->
-                creating = false
-                app.select(Selection(connection.config.id, id))
-                onOpened()
-            },
-            onMessage = onMessage,
-        )
-    }
     BackHandler(enabled = searching) {
         searching = false
         query = ""
@@ -262,6 +264,58 @@ fun Sidebar(
         val servers = connections.values.toList()
         val activity = if (settings.activityMode) activityData(servers, query) else null
         val tree = if (activity == null) sessionTree(servers, query, onMessage) else emptyList()
+        val browsing = activity == null && !searching
+        val folderMode = browsing && settings.folderMode
+        val deck = if (folderMode) tree.flatMap { it.shown.map { session -> Selection(it.connection.config.id, session.id) } } else emptyList()
+        val folder = chooseFolder(deck, browsed, selection)
+        if (creating) {
+            NewSessionDialog(
+                servers = servers,
+                preferred = folder?.serverId ?: selection?.serverId,
+                onDismiss = { creating = false },
+                onCreated = { connection, id ->
+                    creating = false
+                    app.select(Selection(connection.config.id, id))
+                    onOpened()
+                },
+                onMessage = onMessage,
+            )
+        }
+        val pins = if (browsing) tree.pinnedRows(settings.pinnedWindows) else emptyList()
+        // LazyColumn otherwise follows the first host past a shelf or deck inserted on reconnect.
+        val topRows = (if (pins.isEmpty()) 0 else 1) + (if (folder == null) 0 else 1)
+        var previousTopRows by remember { mutableStateOf(topRows) }
+        SideEffect {
+            if (topRows > previousTopRows && list.firstVisibleItemIndex == 0) list.requestScrollToItem(0)
+            previousTopRows = topRows
+            if (settings.pinnedWindows.isEmpty()) pinsExpanded = false
+        }
+        val haptics = LocalHaptics.current
+        if (browsing && tree.any { it.sessions.isNotEmpty() }) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (pins.isNotEmpty()) {
+                    TextButton(onClick = { pinsExpanded = !pinsExpanded; list.requestScrollToItem(0) }) {
+                        Icon(Icons.Rounded.PushPin, null, Modifier.size(16.dp))
+                        Text("Pinned · ${pins.size}", Modifier.padding(horizontal = 6.dp))
+                        Icon(Icons.Rounded.ExpandLess, if (pinsExpanded) "Show pin shelf" else "Show pinned rows",
+                            Modifier.size(16.dp).rotate(if (pinsExpanded) 0f else 180f))
+                    }
+                } else {
+                    val count = tree.sumOf { it.sessions.size }
+                    Text(if (count == 1) "1 session" else "$count sessions", Modifier.padding(start = 6.dp),
+                        style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    haptics.toggle(!folderMode)
+                    app.updateSettings { it.copy(folderMode = !it.folderMode) }
+                }) {
+                    Icon(if (folderMode) Icons.Rounded.ViewList else Icons.Rounded.Folder, null, Modifier.size(18.dp))
+                    Text(if (folderMode) "All sessions" else "Folder view", Modifier.padding(start = 6.dp))
+                }
+            }
+        }
+        val openWindow = { browsed = null; onOpened() }
         LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(bottom = 8.dp)) {
             if (activity != null) {
                 // Rows keep their identity across groups, so they glide when their status changes.
@@ -298,10 +352,34 @@ fun Sidebar(
                     }
                 }
             } else {
-                // Every server, session and window is a row of its own, so rows come and go
-                // with a fade and the rest glide, and only the rows on screen are drawn.
+                if (pins.isNotEmpty()) {
+                    if (pinsExpanded) {
+                        items(pins, key = { "pin-" + it.key.pinId }) { pin ->
+                            SessionWindowRow(pin.connection, pin.session, pin.view, pin.window, selection, app, openWindow, onMessage,
+                                onSelect = { picking = it }, modifier = rowMotion(), pinnedLabel = pin.label(servers.size > 1))
+                        }
+                    } else item(key = "pin-shelf") {
+                        LazyRow(rowMotion(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(pins, key = { it.key.pinId }) { pin ->
+                                SessionWindowRow(pin.connection, pin.session, pin.view, pin.window, selection, app, openWindow, onMessage,
+                                    onSelect = { picking = it }, modifier = rowMotion(), shelfCompact = folderMode,
+                                    pinnedLabel = pin.label(servers.size > 1))
+                            }
+                        }
+                    }
+                }
+                if (folder != null) item(key = "folders") {
+                    FolderDeck(tree, folder, onSelect = {
+                        browsed = it
+                        if (pinsExpanded) list.requestScrollToItem(pins.size)
+                    },
+                        modifier = rowMotion().padding(vertical = 8.dp))
+                }
                 tree.forEach { server ->
                     val serverId = server.connection.config.id
+                    // Keep offline hosts, key checks and the empty-host setup actions reachable.
+                    if (folder != null && serverId != folder.serverId && server.state == ConnectionState.Connected && server.sessions.isNotEmpty()) return@forEach
                     item(key = rowKey("server", serverId)) {
                         ServerHeader(server.connection, app, onOpened, onMessage, rowMotion())
                     }
@@ -313,21 +391,31 @@ fun Sidebar(
                     val reorder = server.reorder
                     val slots = { sessionSlots(list, serverId) }
                     val laidOutTop = { id: String -> laidOutTop(list, serverId, id) }
-                    server.shown.forEach { session ->
+                    server.shown.forEach sessionLoop@{ session ->
+                        if (folder != null && folder != Selection(serverId, session.id)) return@sessionLoop
                         val view = server.views[session.id]
                         val held = reorder.dragging == session.id
                         // Placed by hand while dragged or gliding home, so the list mustn't also animate it.
                         val moving = held || reorder.settling == session.id
-                        val collapsed = session.id in settings.collapsedSessions
+                        val collapsed = browsing && !folderMode && session.id in settings.collapsedSessions
+                        val windows = view?.windows.orEmpty().filter { window ->
+                            if (browsing) WindowKey(serverId, session.id, window.id).pinId !in settings.pinnedWindows
+                            else query.isBlank() || session.label.contains(query, true) || window.displayTitle(server.titles).contains(query, true)
+                        }
+                        val loose = server.detached[session.id].orEmpty()
+                        val showLoose = loose.isNotEmpty() && (query.isBlank() || session.label.contains(query, true))
                         item(key = rowKey("session", serverId, session.id)) {
                             SessionHeader(
                                 session = session,
                                 collapsed = collapsed,
+                                foldable = browsing && !folderMode,
+                                count = if (browsing) view?.windows?.size else windows.size,
+                                last = collapsed || held || (windows.isEmpty() && !showLoose),
                                 reorder = reorder,
                                 modifier = rowMotion(moving).sessionSlot(reorder, session.id) { laidOutTop(session.id) },
                                 handle = Modifier.sessionHandle(
                                     reorder, session.id, server.sessions,
-                                    enabled = query.isBlank() && server.sessions.size > 1,
+                                    enabled = browsing && !folderMode && server.sessions.size > 1,
                                     list = list, slots = slots, laidOutTop = laidOutTop,
                                 ),
                                 onNewWindow = { server.connection.newWindow(session.id, onMessage) },
@@ -339,25 +427,23 @@ fun Sidebar(
                             )
                         }
                         // A session being dragged is only its name, so it is small and easy to place.
-                        if (collapsed || held || view == null) return@forEach
-                        view.windows.pinnedFirst(serverId, session.id, settings.pinnedWindows).forEach { window ->
-                            val title = window.displayTitle(server.titles)
-                            if (query.isNotBlank() && !title.contains(query, true) && !session.label.contains(query, true)) return@forEach
+                        if (collapsed || held || view == null) return@sessionLoop
+                        windows.forEachIndexed { index, window ->
                             item(key = rowKey("window", serverId, session.id, window.id)) {
                                 SessionWindowRow(
-                                    server.connection, session, view, window, selection, app, onOpened, onMessage,
-                                    onSelect = { picking = it }, modifier = rowMotion(moving).sessionSlot(reorder, session.id) { laidOutTop(session.id) },
+                                    server.connection, session, view, window, selection, app, openWindow, onMessage,
+                                    onSelect = { picking = it }, modifier = rowMotion(moving).sessionSlot(reorder, session.id) { laidOutTop(session.id) }
+                                        .sessionGroup(last = index == windows.lastIndex && !showLoose),
                                 )
                             }
                         }
-                        val loose = server.detached[session.id].orEmpty()
-                        if (loose.isNotEmpty() && (query.isBlank() || session.label.contains(query, true))) {
+                        if (showLoose) {
                             item(key = rowKey("detached", serverId, session.id)) {
                                 WindowRow(
                                     title = if (loose.size == 1) "1 detached pane" else "${loose.size} detached panes",
                                     subtitle = "Running outside any window",
                                     selected = false,
-                                    modifier = rowMotion(moving).sessionSlot(reorder, session.id) { laidOutTop(session.id) },
+                                    modifier = rowMotion(moving).sessionSlot(reorder, session.id) { laidOutTop(session.id) }.sessionGroup(last = true),
                                     tile = {
                                         Icon(Icons.Rounded.LinkOff, null, Modifier.size(22.dp), tint = scheme.onSurfaceVariant)
                                     },
@@ -759,6 +845,49 @@ private class ServerTree(
     val reorder: SessionReorder,
 )
 
+internal fun chooseFolder(available: List<Selection>, browsed: Selection?, active: Selection?): Selection? =
+    browsed?.takeIf { it in available } ?: active?.takeIf { it in available } ?: available.firstOrNull()
+
+private class ShelfWindow(
+    val connection: ServerConnection, val session: SessionSummary, val view: SessionView, val window: WindowView,
+) {
+    val key = WindowKey(connection.config.id, session.id, window.id)
+
+    @Composable fun label(includeHost: Boolean): String = if (includeHost) {
+        "${connection.label.collectAsStateWithLifecycle().value} · ${session.label}"
+    } else session.label
+}
+
+private fun List<ServerTree>.pinnedRows(pins: Set<String>): List<ShelfWindow> {
+    if (pins.isEmpty()) return emptyList()
+    return buildList {
+        for (server in this@pinnedRows) for (session in server.sessions) {
+            val view = server.views[session.id] ?: continue
+            for (window in view.windows) {
+                if (WindowKey(server.connection.config.id, session.id, window.id).pinId in pins) {
+                    add(ShelfWindow(server.connection, session, view, window))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderDeck(tree: List<ServerTree>, selected: Selection, onSelect: (Selection) -> Unit, modifier: Modifier) {
+    val entries = tree.flatMap { server ->
+        key(server.connection.config.id) {
+            val host by server.connection.label.collectAsStateWithLifecycle()
+            val statuses by server.connection.statuses.collectAsStateWithLifecycle()
+            server.shown.map { session ->
+                val windows = server.views[session.id]?.windows.orEmpty()
+                DeckEntry(Selection(server.connection.config.id, session.id), session.label, host, windows.size,
+                    waiting = windows.any { window -> window.blocks.any { statuses[it.id]?.isBlocked == true } })
+            }
+        }
+    }
+    SessionDeck(entries, selected, onSelect, modifier)
+}
+
 /** What the session list needs to know of each server to lay out its rows. */
 @Composable
 private fun sessionTree(servers: List<ServerConnection>, query: String, onMessage: (String) -> Unit): List<ServerTree> =
@@ -857,6 +986,9 @@ private fun NoSessions(connection: ServerConnection, app: AppState, onOpened: ()
 private fun SessionHeader(
     session: SessionSummary,
     collapsed: Boolean,
+    foldable: Boolean,
+    count: Int?,
+    last: Boolean,
     reorder: SessionReorder,
     modifier: Modifier,
     /** Held and dragged, it moves the session up or down the list. */
@@ -870,10 +1002,9 @@ private fun SessionHeader(
     Row(
         modifier
             .fillMaxWidth()
-            .padding(start = 8.dp, end = 8.dp, top = 4.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .sessionGroup(first = true, last = last)
             .then(handle)
-            .clickable(onClickLabel = if (collapsed) "Show windows" else "Hide windows", role = Role.Button) {
+            .clickable(enabled = foldable, onClickLabel = if (collapsed) "Show windows" else "Hide windows", role = Role.Button) {
                 // Letting go of a hold that lifted the session, without moving it, isn't a tap.
                 if (reorder.dragging == null && System.currentTimeMillis() - reorder.droppedAt > 400) {
                     haptics.toggle(collapsed)
@@ -887,14 +1018,26 @@ private fun SessionHeader(
         Text(
             session.label,
             Modifier.weight(1f),
-            style = MaterialTheme.typography.labelLarge,
-            color = muted,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (count != null) Text(count.toString(), color = muted, style = MaterialTheme.typography.labelMedium)
         RoundButton(Icons.Rounded.Add, "New window in ${session.label}", size = 48.dp, filled = false, tint = muted, onClick = onNewWindow)
-        Icon(Icons.Rounded.ExpandLess, null, Modifier.padding(start = 2.dp, end = 12.dp).size(20.dp).rotate(turn), tint = muted)
+        if (foldable) Icon(Icons.Rounded.ExpandLess, null, Modifier.padding(start = 2.dp, end = 12.dp).size(20.dp).rotate(turn), tint = muted)
     }
+}
+
+/** Draw one continuous surface across independently lazy, swipeable window rows. */
+@Composable
+private fun Modifier.sessionGroup(first: Boolean = false, last: Boolean): Modifier {
+    val top = if (first) 18.dp else 0.dp
+    val bottom = if (last) 18.dp else 0.dp
+    return padding(horizontal = 10.dp).padding(bottom = if (last) 10.dp else 0.dp)
+        .clip(RoundedCornerShape(top, top, bottom, bottom))
+        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+        .padding(bottom = if (last) 5.dp else 0.dp)
 }
 
 /** Stay within one session and search filter. Never add newly arrived windows to a selection. */
@@ -988,6 +1131,8 @@ private fun SessionWindowRow(
     onMessage: (String) -> Unit,
     onSelect: (WindowKey) -> Unit,
     modifier: Modifier,
+    shelfCompact: Boolean? = null,
+    pinnedLabel: String? = null,
 ) {
     // Read here rather than for the whole list, so a busy agent redraws its own row and nothing else.
     val statuses by connection.statuses.collectAsStateWithLifecycle()
@@ -1018,34 +1163,42 @@ private fun SessionWindowRow(
     }
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
+    fun open() {
+        app.select(Selection(connection.config.id, session.id), windowId = window.id)
+        app.recordRecent(connection.config.id, session.id, title)
+        onOpened()
+    }
+    val tile: @Composable () -> Unit = {
+        Box(Modifier.semantics { contentDescription = "Select $title" }
+            .combinedClickable(onLongClick = { menu = true }, onClick = { onSelect(key) })) {
+            CompositionLocalProvider(LocalBlockProgress provides progress) {
+                WindowTile(window, statuses, programs, attention, size = if (shelfCompact == true) 22.dp else 28.dp,
+                    unread = key in app.unreadWindows)
+            }
+        }
+    }
     Box(modifier) {
-        WindowSwipe(pinned, ::togglePin, onClose = {
+        // A horizontal drag on the shelf scrolls it, never closes a window. Expanded pins are swipeable rows.
+        if (shelfCompact != null) {
+            PinnedWindowCard(title, pinnedLabel ?: session.label, selected, shelfCompact, tile, ::open, { menu = true })
+        } else WindowSwipe(pinned, ::togglePin, onClose = {
             haptics.reject()
             // A gesture must not fall back to an irreversible close on older servers.
             connection.closeWindows(session.id, listOf(window.id), onMessage)
         }) {
             WindowRow(
                 title = title,
-                subtitle = windowSubtitle(window, statuses, folders),
+                subtitle = pinnedLabel ?: windowSubtitle(window, statuses, folders),
                 selected = selected,
                 pinned = pinned, muted = muted,
-                tile = {
-                    Box(Modifier.semantics { contentDescription = "Select $title" }
-                        .combinedClickable(onLongClick = { menu = true }, onClick = { onSelect(key) })) {
-                        CompositionLocalProvider(LocalBlockProgress provides progress) {
-                            WindowTile(window, statuses, programs, attention, unread = key in app.unreadWindows)
-                        }
-                    }
-                },
+                tile = tile,
                 onLongClick = { menu = true },
-                onClick = {
-                    app.select(Selection(connection.config.id, session.id), windowId = window.id)
-                    app.recordRecent(connection.config.id, session.id, title)
-                    onOpened()
-                },
+                onClick = ::open,
             )
         }
         CompyDropdownMenu(menu, onDismissRequest = { menu = false }, offset = DpOffset(56.dp, 0.dp)) {
+            if (pinnedLabel != null) Text(pinnedLabel, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
             WindowPanes(title, window, statuses, attention, titles, programs, folders) { block ->
                 menu = false
                 app.select(Selection(connection.config.id, session.id), blockId = block)
@@ -1220,7 +1373,7 @@ private fun WindowRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val background by animateColorAsState(
-        if (selected) scheme.surfaceContainerHigh else scheme.background.copy(alpha = 0f),
+        if (selected) scheme.primaryContainer else scheme.background.copy(alpha = 0f),
         Motion.effects(),
         label = "row",
     )

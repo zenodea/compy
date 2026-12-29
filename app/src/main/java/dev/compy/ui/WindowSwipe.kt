@@ -108,6 +108,6 @@ internal fun WindowSwipe(pinned: Boolean, onPin: () -> Unit, onClose: () -> Unit
                 }
             }
         }
-        Box(Modifier.graphicsLayer { translationX = offset }.background(scheme.background)) { content() }
+        Box(Modifier.graphicsLayer { translationX = offset }.background(scheme.surfaceContainerLow)) { content() }
     }
 }
