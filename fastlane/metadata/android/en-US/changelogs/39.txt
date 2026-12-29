@@ -1,0 +1,1 @@
+Chat now highlights tappable web links and keeps your place as messages arrive. Search reveals matches in collapsed tool output. Fixes include conversation matching, missing history, duplicate replies, attachment handling and offline refresh. Tap Update in chat on each Rex host to install helper v7 and fix the 1 MiB response error.
