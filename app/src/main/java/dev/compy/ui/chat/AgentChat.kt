@@ -534,29 +534,26 @@ private fun Conversation(
     firstUnread: String?,
     partial: Boolean,
 ) {
-    // LazyColumn only looks up nearby keys. A whole page can move the anchor beyond that
-    // range, or folding activity can remove its key entirely. Remap before the next measure.
+    // Remap before measurement, not one frame after the new page has appeared. A large
+    // prepend can move a key outside LazyColumn's lookup range, or fold it into a group.
+    val oldest = rows.firstOrNull()?.first()?.key
+    var previousOldest by remember(list) { mutableStateOf(oldest) }
     SideEffect {
         val key = list.firstVisibleKey()
-        if (!follow && key != null && rows.getOrNull(list.firstVisibleItemIndex)?.first()?.key != key) {
+        if (follow && oldest != null && oldest != previousOldest && !list.isScrollInProgress) {
+            list.requestScrollToItem(rows.size)
+        } else if (!follow && key != null && rows.getOrNull(list.firstVisibleItemIndex)?.first()?.key != key) {
             rows.readingPosition(key, list.firstVisibleItemScrollOffset)?.let { (index, offset) ->
                 list.requestScrollToItem(index, offset)
             }
         }
-    }
-    // If the original page didn't fill the viewport, stay pinned when older history fills it up.
-    val oldest = rows.firstOrNull()?.first()?.key
-    var previousOldest by remember(list) { mutableStateOf(oldest) }
-    LaunchedEffect(oldest) {
-        val prepended = previousOldest != oldest && previousOldest != null
         previousOldest = oldest
-        if (prepended && follow && !list.isScrollInProgress) list.scrollToItem(rows.size)
     }
     // Follow new messages while reading the newest ones, but not while reading back.
     val newest = rows.lastOrNull()?.last()
     var previous by remember(list) { mutableStateOf(newest) }
     LaunchedEffect(newest) {
-        val changed = previous != newest
+        val changed = previous != null && previous != newest
         previous = newest
         if (changed && newest != null && follow) list.animateScrollToItem(rows.size)
     }
@@ -579,6 +576,8 @@ private fun Conversation(
     }
     val scheme = MaterialTheme.colorScheme
     val parts = remember(rows, partial) { turnParts(rows, partial) }
+    // Don't flip alignment if the final history page is also short.
+    val openedOnTail = remember(list) { partial }
     val selection = rememberSelectionState()
     SelectionContainer(selection, modifier.appendTextContextMenuComponents {
         if (onQuote != null) item(key = "quote", label = "Quote and reply") {
@@ -590,8 +589,9 @@ private fun Conversation(
     }) {
         LazyColumn(
             state = list,
-            // Top anchoring keeps the tapped header still as its contents grow below it.
-            // Room at the top for the buttons in the pane's corner.
+            // A short tail must land in its final position before the first history page
+            // arrives. Complete short chats keep top anchoring for expanding tool details.
+            verticalArrangement = if (openedOnTail) Arrangement.Bottom else Arrangement.Top,
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = topPadding, bottom = 10.dp),
             modifier = Modifier.fillMaxSize().drawWithCache {
                 val edge = minOf(18.dp.toPx(), size.height / 2)
@@ -618,7 +618,7 @@ private fun Conversation(
                         placementSpec = null,
                         // Regrouping replaces rows in place. Don't draw retired rails over the new ones.
                         fadeOutSpec = null,
-                    ).turnLine(part, anchors, if (index == 0 && partial) topPadding else 0.dp).then(
+                    ).turnLine(part, anchors, if (index == 0 && partial) list else null).then(
                         if (found) Modifier.background(scheme.primary.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
                         else Modifier,
                     ),

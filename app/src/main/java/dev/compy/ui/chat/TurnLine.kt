@@ -1,6 +1,7 @@
 package dev.compy.ui.chat
 
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableIntStateOf
@@ -15,7 +16,6 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.compy.rex.agent.ChatEntry
@@ -78,7 +78,7 @@ private fun Density.axis() = Axis.roundToPx().toFloat()
 /** Each lazy item owns the half-open strip [top, bottom), INCLUDING its following gap.
  * A group owns its whole animated height. Children paint markers only, never another rail. */
 @Composable
-internal fun Modifier.turnLine(part: TurnPart, anchors: TurnAnchors, leadIn: Dp): Modifier {
+internal fun Modifier.turnLine(part: TurnPart, anchors: TurnAnchors, partialList: LazyListState?): Modifier {
     val accent = MaterialTheme.colorScheme.primary
     val error = MaterialTheme.colorScheme.error
     val gap = 8.dp
@@ -89,7 +89,9 @@ internal fun Modifier.turnLine(part: TurnPart, anchors: TurnAnchors, leadIn: Dp)
         val stroke = Stroke(1.dp.toPx().coerceAtLeast(1f), join = StrokeJoin.Round)
         val path = Path()
         var dot: Offset? = null
-        val top = -leadIn.roundToPx().toFloat()
+        // A bottom-aligned first page can have more space above it than the toolbar padding.
+        // The list clips the incoming line at its viewport edge.
+        val top = -(partialList?.layoutInfo?.viewportSize?.height ?: 0).toFloat()
         path.moveTo(x, top)
         when (part) {
             TurnPart.Start, TurnPart.Steer, TurnPart.SteerEnd -> {
